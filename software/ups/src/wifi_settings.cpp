@@ -1,5 +1,7 @@
 #include "wifi_settings.h"
 
+#include <device_network_config.h>
+
 #include <cstring>
 #include <utility>
 
@@ -13,8 +15,9 @@ Result WifiStore::validate(const WifiCredentials& credentials) {
   if (credentials.ssid.empty() || credentials.ssid.size() > 32 || !noNul(credentials.ssid)) return {Status::INVALID_SETTINGS, "Wi-Fi SSID"};
   const auto& password = credentials.password;
   if (!noNul(password)) return {Status::INVALID_SETTINGS, "Wi-Fi password"};
-  if (password.empty() || (password.size() >= 8 && password.size() <= 63)) return {Status::OK};
-  if (password.size() == 64 && password.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) return {Status::OK};
+  if (DeviceNetwork::validWifi(credentials.ssid.c_str(), password.c_str())) {
+    return {Status::OK};
+  }
   return {Status::INVALID_SETTINGS, "Wi-Fi password length / PSK"};
 }
 

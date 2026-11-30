@@ -6,9 +6,9 @@
 #include <vector>
 
 #include "boot_settings.h"
-#include "connection_state.h"
+#include "device_connection_state.h"
 #include "homeassistant_mqtt.h"
-#include "network_worker.h"
+#include "device_mqtt_worker.h"
 
 static unsigned long now = 0;
 unsigned long millis() { return now; }
@@ -196,7 +196,14 @@ void runWorker() {
 }
 
 void cooperativeConnect() {
-  UpsNetwork::ConnectionState state;
+  DeviceNetwork::WifiRetry wifi(30000);
+  wifi.started(0xfffff000U);
+  assert(!wifi.mayRetry(uint32_t(0xfffff000U + 29999U)));
+  assert(wifi.mayRetry(uint32_t(0xfffff000U + 30000U)));
+  assert(wifi.observe(27000, true) == DeviceNetwork::WifiChange::READY && !wifi.mayRetry(57000));
+  assert(wifi.observe(28000, true) == DeviceNetwork::WifiChange::NONE);
+  assert(wifi.observe(29000, false) == DeviceNetwork::WifiChange::LOST && !wifi.mayRetry(58999) && wifi.mayRetry(59000));
+  DeviceNetwork::ConnectionState state(60000);
   assert(!state.mayStart(0, false, true) && !state.mayStart(0, true, false));
   assert(state.mayStart(0, true, true));
   PubSubClient mqtt;
@@ -205,14 +212,29 @@ void cooperativeConnect() {
   Logger logger(nullptr, nullptr);
   HomeAssistant::MQTT publisher(mqtt, logger);
   assert(publisher.beginDevice("stored-ups", "4.0"));
-  UpsNetwork::ConnectionWorker worker(mqtt, socket, settings);
-  assert(worker.begin("stored-ups", publisher.getChargerAvailabilityTopic().c_str()));
-  assert(!worker.begin("another-ups", "other/topic"));
+  DeviceNetwork::BrokerSettings brokerSettings{};
+  assert(Settings::mqttBrokerForSession(settings, brokerSettings) && !brokerSettings.user && !brokerSettings.password);
+
+  auto otherSettings = settings;
+  otherSettings.network.mqtt.password = "saved-password";
+  DeviceNetwork::BrokerSettings otherBroker{};
+  assert(Settings::mqttBrokerForSession(otherSettings, otherBroker) && !otherBroker.user && !otherBroker.password);
+  assert(otherSettings.network.mqtt.password == "saved-password");
+  otherSettings.network.mqtt.user = "monitor";
+  otherSettings.network.mqtt.password = "";
+  assert(Settings::mqttBrokerForSession(otherSettings, otherBroker) && std::strcmp(otherBroker.user, "monitor") == 0 &&
+         otherBroker.password && !*otherBroker.password);
+  otherSettings.network.mqtt.serverHostname = "";
+  assert(Settings::validate(otherSettings).ok() && !Settings::mqttBrokerForSession(otherSettings, otherBroker));
+
+  DeviceNetwork::ConnectionWorker worker(mqtt, socket);
+  assert(worker.begin(brokerSettings, "stored-ups", publisher.getChargerAvailabilityTopic().c_str(), settings.network.syslog.serverHostname.c_str()));
+  assert(!worker.begin(brokerSettings, "another-ups", "other/topic"));
   state.started(0);
   publisher.setTransportAvailable(false);
   assert(worker.start(true));
   auto entity = voltage();
-  UpsNetwork::ConnectResult result;
+  DeviceNetwork::ConnectResult result;
   int chargerTicks = 0;
   for (now = 0; now < 10000; now += 20) {
     ++chargerTicks;
@@ -239,8 +261,8 @@ void cooperativeConnect() {
   assert(!state.mayStart(uint32_t(0xfffff000U + 59999U), true, true));
   assert(state.mayStart(uint32_t(0xfffff000U + 60000U), true, true));
   rejectTask = true;
-  UpsNetwork::ConnectionWorker unavailable(mqtt, socket, settings);
-  assert(!unavailable.begin("stored-ups", "availability") && !unavailable.start(false));
+  DeviceNetwork::ConnectionWorker unavailable(mqtt, socket);
+  assert(!unavailable.begin(brokerSettings, "stored-ups", "availability") && !unavailable.start(false));
   std::puts("connection: production worker/queue handoff, continued main ticks, DNS failure, retry rollover and task failure passed");
 }
 

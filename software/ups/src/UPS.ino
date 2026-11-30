@@ -19,14 +19,14 @@
 #include "charge_current.h"
 #include "config.h"
 #include "config_web_server.h"
-#include "connection_state.h"
+#include "device_connection_state.h"
+#include "device_mqtt_worker.h"
 #include "firmware_update_esp32.h"
 #include "firmware_update_mqtt.h"
 #include "homeassistant_mqtt.h"
 #include "input_detection.h"
 #include "led_blinker.h"
 #include "logger.h"
-#include "network_worker.h"
 #include "recovery_commands.h"
 #include "recovery_esp32.h"
 #include "settings_apply.h"
@@ -90,8 +90,9 @@ FirmwareUpdate::Mqtt firmwareMqtt(firmwareUpdates, firmwareControls, haClient);
 bool deviceAvailabilityDirty = true;
 bool otaReady = false;
 bool networkWorkerReady = false;
-UpsNetwork::ConnectionState connectionState;
-UpsNetwork::ConnectionWorker connectionWorker(mqttClient, wifiClient, config);
+DeviceNetwork::WifiRetry wifiRetry(WIFI_RECONNECT_INTERVAL_MILLIS);
+DeviceNetwork::ConnectionState connectionState(60000);
+DeviceNetwork::ConnectionWorker connectionWorker(mqttClient, wifiClient);
 Syslog* syslog = nullptr;
 LEDBlinker ledBlinker(hardware.pins.LED, 3 * ONE_SECOND_IN_MILLIS, hardware.pins.LED_ACTIVE_HIGH);
 Timer<10> timers;
@@ -1163,6 +1164,7 @@ void setupWiFi() {
   }
   recoveryManager.tick(false, millis());
   WiFi.setAutoReconnect(true);
+  wifiRetry.started(millis());
   WiFi.begin();
   configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");  // Asynchronous SNTP; TLS never falls back to insecure mode.
 }
@@ -1176,23 +1178,16 @@ void logNetworkDiagnostics() {
 }
 
 bool reconnectWiFiIfNeeded() {
-  static bool wasReady = false;
-  static unsigned long lastReconnectAttempt = millis();
   const unsigned long now = millis();
 
-  if (isWiFiReady()) {
-    if (!wasReady) {
-      wasReady = true;
-      logger.log(LOG_INFO, "WiFi connection and IP address ready.");
-      logNetworkDiagnostics();
-      return true;  // Retry MQTT immediately after WiFi recovery.
-    }
-    return false;
+  const auto change = wifiRetry.observe(now, isWiFiReady());
+  if (change == DeviceNetwork::WifiChange::READY) {
+    logger.log(LOG_INFO, "WiFi connection and IP address ready.");
+    logNetworkDiagnostics();
+    return true;  // Retry MQTT immediately after WiFi recovery.
   }
 
-  if (wasReady) {
-    wasReady = false;
-    lastReconnectAttempt = now;
+  if (change == DeviceNetwork::WifiChange::LOST) {
     haClient.setTransportAvailable(false);
     if (!connectionState.workerOwnsClient()) {
       connectionState.disconnected();
@@ -1209,10 +1204,10 @@ bool reconnectWiFiIfNeeded() {
   }
 
   // Give the core's automatic recovery time to finish before explicitly retrying.
-  if (now - lastReconnectAttempt < WIFI_RECONNECT_INTERVAL_MILLIS) {
+  if (!wifiRetry.mayRetry(now)) {
     return false;
   }
-  lastReconnectAttempt = now;
+  wifiRetry.started(now);
   if (!WiFi.reconnect()) {
     WiFi.begin();
   }
@@ -1269,6 +1264,11 @@ void setupSyslog(IPAddress address) {
 
 void setupMQTT() {
   if (!settingsReady) return;
+  DeviceNetwork::BrokerSettings broker{};
+  if (!Settings::mqttBrokerForSession(config, broker)) {
+    logger.log(LOG_WARNING, "MQTT settings are incomplete or invalid. Check the broker settings in LAN configuration.");
+    return;
+  }
   if (!mqttClient.setBufferSize(2048)) {
     logger.log(LOG_ERR, "Cannot allocate MQTT buffer; publishing remains disabled.");
     return;
@@ -1277,7 +1277,8 @@ void setupMQTT() {
   mqttClient.setSocketTimeout(5);  // Limit waiting for an MQTT response.
   mqttClient.setCallback(MQTTcallback);
 
-  networkWorkerReady = connectionWorker.begin(sessionIdentity.value(), haClient.getAvailabilityTopic().c_str());
+  networkWorkerReady =
+      connectionWorker.begin(broker, sessionIdentity.value(), haClient.getAvailabilityTopic().c_str(), config.network.syslog.serverHostname.c_str());
   if (!networkWorkerReady) logger.log(LOG_ERR, "Cannot start connection worker; power service remains active.");
 }
 
@@ -1456,7 +1457,7 @@ void reconnectMQTTIfNeeded(bool force) {
   retryRequested = retryRequested || force;
   if (!settingsReady || !networkWorkerReady) return;
   if (connectionState.workerOwnsClient()) {
-    UpsNetwork::ConnectResult result;
+    DeviceNetwork::ConnectResult result;
     if (!connectionWorker.poll(result)) return;
     const bool connected = result.connected && isWiFiReady();
     connectionState.completed(millis(), connected);

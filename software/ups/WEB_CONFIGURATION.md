@@ -29,10 +29,12 @@ and the input-detection retry option on V4. Limits use the existing configuratio
 service. A zero battery charge-current ceiling inhibits charging. LEGACY leaves
 VREG unchanged. Read actual charger telemetry to confirm the result.
 
-MQTT username/password fields are intentionally blank. Blank means **preserve**;
-enter a replacement or select the corresponding **Clear** checkbox. Entering a
-replacement and selecting Clear together is rejected. Saved MQTT/station Wi-Fi
-passwords are never returned in forms or status; request bodies are not logged.
+MQTT username/password fields are intentionally blank. Blank means **preserve**.
+Enter a replacement or select the corresponding **Clear** checkbox. Clear the
+username to use anonymous MQTT, or clear the password to send an empty password
+with a saved username. Entering a replacement and selecting Clear together is
+rejected. Password fields and status hide saved credentials. Request bodies are
+excluded from logs.
 The recovery AP password is deliberately shown under Setup and recovery.
 
 ## Wi-Fi changes
