@@ -88,18 +88,16 @@ startup until recommissioned; no old adapter identity is reseeded after reset.
 ## Native tests and owner checks
 
 [`boot_network_test.cpp`](tests/boot_network_test.cpp) compiles the production boot
-loader, HA serializer, connection state and worker with real ArduinoJson. Text,
+loader, HA serializer and shared [DeviceNetwork](https://github.com/misch2/DeviceNetwork) connection
+state and worker with real ArduinoJson. Text,
 MQTT/Wi-Fi, logging and queue/task services are substituted. Delayed task completion
 is simulated; no ESP32 scheduler, live broker or local credentials are involved.
 
 Run from the repository root:
 
 ```powershell
-$env:PATH = 'C:\msys64\ucrt64\bin;' + $env:PATH
-$jsonInclude = (Resolve-Path software/ups/.pio/libdeps/*/ArduinoJson/src | Select-Object -First 1).Path
-New-Item -ItemType Directory -Force .tmp/universal-firmware-step3 | Out-Null
-& 'C:/msys64/ucrt64/bin/g++.exe' -std=c++11 -Wall -Wextra -Werror -Isoftware/ups/tests/support -Isoftware/ups/include -I $jsonInclude software/ups/tests/boot_network_test.cpp software/ups/src/boot_settings.cpp software/ups/src/settings_codec.cpp software/ups/src/settings_store.cpp software/ups/src/homeassistant_mqtt.cpp software/ups/src/network_worker.cpp -o .tmp/universal-firmware-step3/boot_network_test.exe
-& ./.tmp/universal-firmware-step3/boot_network_test.exe
+$jsonInclude = (Resolve-Path software/ups/.pio/libdeps/ups_v4_esp32c3/ArduinoJson/src).Path
+python software/ups/tests/run_native_tests.py --compiler C:/msys64/ucrt64/bin/g++.exe --json-include $jsonInclude --suite boot_network
 ```
 
 Tests cover stored-settings precedence, guarded seeding, blank/protected/error

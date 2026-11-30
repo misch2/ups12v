@@ -1,5 +1,7 @@
 #include "homeassistant_mqtt.h"
 
+#include <device_ha_mqtt.h>
+
 #include <cstring>
 #include <utility>
 
@@ -52,7 +54,7 @@ String MQTT::getConfigTopic(EntityConfig* config) {
   if (config == nullptr || !identity.ready() || !hasText(config->base.component)) {
     return "";
   };
-  return String("homeassistant/") + config->base.component + "/" + deviceName + "/" + config->base.config_key + "/config";
+  return DeviceNetwork::discoveryTopic(config->base.component, deviceName, config->base.config_key);
 };
 
 String MQTT::getStateTopic(EntityConfig* config) {
@@ -72,11 +74,11 @@ String MQTT::getCommandTopic(EntityConfig* config) {
 String MQTT::getChargerAvailabilityTopic() { return identity.ready() ? "bq25798ups/" + deviceName + "/charger/availability" : String(); }
 String MQTT::getAvailabilityTopic() { return identity.ready() ? "bq25798ups/" + deviceName + "/availability" : String(); }
 bool MQTT::publishAvailability(bool available) {
-  return readyToPublish() && mqttClient->connected() && mqttClient->publish(getAvailabilityTopic().c_str(), available ? "online" : "offline", true);
+  return readyToPublish() && DeviceNetwork::publishAvailability(*mqttClient, getAvailabilityTopic(), available);
 }
 
 bool MQTT::publishChargerAvailability(bool available) {
-  return readyToPublish() && mqttClient->connected() && mqttClient->publish(getChargerAvailabilityTopic().c_str(), available ? "online" : "offline", true);
+  return readyToPublish() && DeviceNetwork::publishAvailability(*mqttClient, getChargerAvailabilityTopic(), available);
 }
 
 bool MQTT::_publish(bool isConfiguration, EntityConfig* config, String value, const char* payloadInstall) {

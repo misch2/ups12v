@@ -9,6 +9,7 @@ import sys
 
 PROJECT = Path(__file__).resolve().parents[1]
 ROOT = PROJECT.parents[1]
+NETWORK_SUITES = {"homeassistant_mqtt", "boot_network", "firmware_update_mqtt"}
 CODEC_STORE = ["src/settings_codec.cpp", "src/settings_store.cpp"]
 SUITES = {
     "homeassistant_mqtt": ["tests/homeassistant_mqtt_test.cpp", "src/homeassistant_mqtt.cpp"],
@@ -16,7 +17,7 @@ SUITES = {
     "charge_profile": ["tests/charge_profile_test.cpp"],
     "settings_store": ["tests/settings_store_test.cpp", *CODEC_STORE, "src/settings_nvs.cpp"],
     "boot_network": ["tests/boot_network_test.cpp", "src/boot_settings.cpp", *CODEC_STORE,
-                     "src/homeassistant_mqtt.cpp", "src/network_worker.cpp"],
+                     "src/homeassistant_mqtt.cpp"],
     "settings_service": ["tests/settings_service_test.cpp", "src/settings_service.cpp", *CODEC_STORE],
     "config_web": ["tests/config_web_test.cpp", "src/config_http.cpp", "src/config_web.cpp", "src/config_web_server.cpp",
                    "src/recovery.cpp", "src/wifi_settings.cpp", "src/wifi_settings_esp32.cpp", "src/settings_service.cpp", "src/firmware_update.cpp", *CODEC_STORE],
@@ -32,24 +33,37 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", default="g++")
     parser.add_argument("--json-include", type=Path)
+    parser.add_argument("--device-network-src", type=Path, help="DeviceNetwork src directory, if outside the PlatformIO environment")
     parser.add_argument("--output", type=Path, default=ROOT / ".tmp/firmware-host-tests")
     parser.add_argument("--suite", action="append", choices=SUITES)
     args = parser.parse_args(argv)
     compiler = shutil.which(args.compiler)
     if not compiler:
         parser.error("host g++ compiler unavailable; provide --compiler with its path")
+    suites = args.suite or SUITES
+    needs_network = any(name in NETWORK_SUITES for name in suites)
     candidates = sorted((PROJECT / ".pio/libdeps").glob("*/ArduinoJson/src"))
-    include = args.json_include or (candidates[0] if candidates else None)
+    if needs_network and not args.device_network_src:
+        candidates.sort(key=lambda path: not (path.parent.parent / "DeviceNetwork/src").is_dir())
+    include = args.json_include or next(iter(candidates), None)
     if not include or not include.is_dir():
         parser.error("ArduinoJson headers unavailable; build a target first or provide --json-include")
+    network_src = args.device_network_src or include.parent.parent / "DeviceNetwork/src"
+    if needs_network and not (network_src / "device_mqtt_worker.cpp").is_file():
+        parser.error("DeviceNetwork sources unavailable; install the firmware dependencies or provide --device-network-src")
     args.output.mkdir(parents=True, exist_ok=True)
     environment = dict(os.environ)
     environment["PATH"] = str(Path(compiler).parent) + os.pathsep + environment.get("PATH", "")
-    for name in args.suite or SUITES:
+    for name in suites:
         executable = args.output.resolve() / (name + (".exe" if os.name == "nt" else ""))
         command = [compiler, "-std=c++11", "-Wall", "-Wextra", "-Werror", "-I" + str(PROJECT / "tests/support"),
-                   "-I" + str(PROJECT / "include"), "-I" + str(include.resolve()),
-                   *(str(PROJECT / path) for path in SUITES[name]), "-o", str(executable)]
+                   "-I" + str(PROJECT / "include"), "-I" + str(include.resolve())]
+        if name in NETWORK_SUITES:
+            command.append("-I" + str(network_src.resolve()))
+        command.extend(str(PROJECT / path) for path in SUITES[name])
+        if name == "boot_network":
+            command.append(str(network_src.resolve() / "device_mqtt_worker.cpp"))
+        command.extend(["-o", str(executable)])
         result = subprocess.run(command, capture_output=True, text=True, env=environment)
         log = args.output / (name + "-compile.log")
         log.write_text(result.stdout + result.stderr, encoding="utf-8")
