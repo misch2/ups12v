@@ -51,16 +51,22 @@ restarts after Wi-Fi recovery. DNS and TCP/MQTT handshakes run in one FreeRTOS
 worker, with a 4096-byte stack and two single-item queues. ESP-IDF task stack sizes
 are in bytes. [ESP-IDF FreeRTOS](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/freertos_idf.html)
 
-Before queuing an attempt, the main loop gates every MQTT publisher and gives the
-worker exclusive access to PubSubClient and its Wi-Fi socket. No main-loop client
-access or socket stop occurs until the result queue returns ownership. The worker
-does not touch I2C, application logging, HA publication or mutable settings. The
+MQTT startup requires commissioned settings and a broker endpoint accepted by
+DeviceNetwork. A missing or invalid broker address leaves MQTT idle and keeps
+power service, LAN configuration and Wi-Fi recovery available. An empty saved
+MQTT username selects anonymous MQTT for that session.
+
+Before queuing an attempt, the main loop requires a station IP, gates every MQTT
+publisher and gives the worker exclusive access to PubSubClient and its Wi-Fi
+socket. The main loop resumes client and socket access when the result queue
+returns ownership. I2C, application logging, HA publication and mutable settings
+stay in the main loop. The
 main loop then subscribes and republishes discovery/state. MQTT retry delay is
 60 seconds, with immediate retry after detected recovery; Wi-Fi retry is 30 s.
 Unsigned timing handles millis rollover.
 
-Syslog DNS shares that worker; its client is created on the main loop from the
-resolved IP. Configured power service and OTA do not wait for broker/syslog
+Syslog DNS shares the MQTT worker. The main loop creates the syslog client from
+the resolved IP. Configured power service and OTA do not wait for broker/syslog
 reachability. If buffer/task allocation fails, MQTT stays disabled and configured
 charger service continues.
 

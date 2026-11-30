@@ -1264,6 +1264,11 @@ void setupSyslog(IPAddress address) {
 
 void setupMQTT() {
   if (!settingsReady) return;
+  DeviceNetwork::BrokerSettings broker{};
+  if (!Settings::mqttBrokerForSession(config, broker)) {
+    logger.log(LOG_WARNING, "MQTT settings are incomplete or invalid. Check the broker settings in LAN configuration.");
+    return;
+  }
   if (!mqttClient.setBufferSize(2048)) {
     logger.log(LOG_ERR, "Cannot allocate MQTT buffer; publishing remains disabled.");
     return;
@@ -1272,11 +1277,8 @@ void setupMQTT() {
   mqttClient.setSocketTimeout(5);  // Limit waiting for an MQTT response.
   mqttClient.setCallback(MQTTcallback);
 
-  const auto& broker = config.network.mqtt;
-  const DeviceNetwork::BrokerSettings brokerSettings = {broker.serverHostname.c_str(), static_cast<uint16_t>(broker.serverPort),
-                                                        broker.user.c_str(), broker.password.c_str()};
-  networkWorkerReady = connectionWorker.begin(brokerSettings, sessionIdentity.value(), haClient.getAvailabilityTopic().c_str(),
-                                               config.network.syslog.serverHostname.c_str());
+  networkWorkerReady =
+      connectionWorker.begin(broker, sessionIdentity.value(), haClient.getAvailabilityTopic().c_str(), config.network.syslog.serverHostname.c_str());
   if (!networkWorkerReady) logger.log(LOG_ERR, "Cannot start connection worker; power service remains active.");
 }
 

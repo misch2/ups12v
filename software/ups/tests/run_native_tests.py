@@ -9,7 +9,7 @@ import sys
 
 PROJECT = Path(__file__).resolve().parents[1]
 ROOT = PROJECT.parents[1]
-NETWORK_SUITES = {"homeassistant_mqtt", "boot_network", "firmware_update_mqtt"}
+NETWORK_SUITES = {"homeassistant_mqtt", "boot_network", "config_web", "recovery", "firmware_update_mqtt"}
 CODEC_STORE = ["src/settings_codec.cpp", "src/settings_store.cpp"]
 SUITES = {
     "homeassistant_mqtt": ["tests/homeassistant_mqtt_test.cpp", "src/homeassistant_mqtt.cpp"],
@@ -42,15 +42,16 @@ def main(argv=None):
         parser.error("host g++ compiler unavailable; provide --compiler with its path")
     suites = args.suite or SUITES
     needs_network = any(name in NETWORK_SUITES for name in suites)
+    network_config_header = "device_network_config.h"
     candidates = sorted((PROJECT / ".pio/libdeps").glob("*/ArduinoJson/src"))
     if needs_network and not args.device_network_src:
-        candidates.sort(key=lambda path: not (path.parent.parent / "DeviceNetwork/src").is_dir())
+        candidates.sort(key=lambda path: not (path.parent.parent / "DeviceNetwork/src" / network_config_header).is_file())
     include = args.json_include or next(iter(candidates), None)
     if not include or not include.is_dir():
         parser.error("ArduinoJson headers unavailable; build a target first or provide --json-include")
     network_src = args.device_network_src or include.parent.parent / "DeviceNetwork/src"
-    if needs_network and not (network_src / "device_mqtt_worker.cpp").is_file():
-        parser.error("DeviceNetwork sources unavailable; install the firmware dependencies or provide --device-network-src")
+    if needs_network and not all((network_src / filename).is_file() for filename in (network_config_header, "device_mqtt_worker.cpp")):
+        parser.error("DeviceNetwork v0.3.0 sources unavailable; install the firmware dependencies or provide --device-network-src")
     args.output.mkdir(parents=True, exist_ok=True)
     environment = dict(os.environ)
     environment["PATH"] = str(Path(compiler).parent) + os.pathsep + environment.get("PATH", "")

@@ -13,3 +13,16 @@ IndentWidth: 2
 ColumnLimit: 160
 IndentPPDirectives: BeforeHash
 
+# Use braces and multiline bodies for control statements.
+InsertBraces: true
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+
+# Only empty function and lambda bodies may stay on one line.
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortLambdasOnASingleLine: Empty
+
+# Separate definitions and preserve a blank line between logical steps.
+SeparateDefinitionBlocks: Always
+MaxEmptyLinesToKeep: 1

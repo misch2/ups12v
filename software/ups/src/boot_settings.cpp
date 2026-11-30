@@ -26,4 +26,21 @@ Result loadForBoot(Store& store, const RuntimeSettings& bridgeDefaults, RuntimeS
   active = std::move(candidate);
   return {seeded ? Status::SEEDED : Status::OK};
 }
+
+bool mqttBrokerForSession(const RuntimeSettings& active, DeviceNetwork::BrokerSettings& broker) {
+  const auto& mqtt = active.network.mqtt;
+  if (mqtt.serverPort < 1 || mqtt.serverPort > 65535) {
+    return false;
+  }
+  const bool anonymous = mqtt.user.length() == 0;
+  const char* password = mqtt.password.length() ? mqtt.password.c_str() : "";
+  const auto auth = anonymous ? DeviceNetwork::MqttAuth::ANONYMOUS : DeviceNetwork::MqttAuth::USER_PASSWORD;
+  const DeviceNetwork::BrokerSettings candidate{mqtt.serverHostname.c_str(), static_cast<uint16_t>(mqtt.serverPort),
+                                                anonymous ? nullptr : mqtt.user.c_str(), anonymous ? nullptr : password};
+  if (!DeviceNetwork::validBroker(candidate, auth)) {
+    return false;
+  }
+  broker = candidate;
+  return true;
+}
 }  // namespace Settings

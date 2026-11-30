@@ -1,6 +1,7 @@
 #include "config_web.h"
 
 #include <ArduinoJson.h>
+#include <device_network_config.h>
 
 #include <cerrno>
 #include <climits>
@@ -150,17 +151,28 @@ bool copyCredentials(const RuntimeSettings& source, RuntimeSettings& candidate) 
   return candidate.network.mqtt.user.length() == source.network.mqtt.user.length() &&
          candidate.network.mqtt.password.length() == source.network.mqtt.password.length();
 }
+
 bool updateSecret(const Form& form, const char* key, const char* clearKey, String& target) {
+  using DeviceNetwork::CredentialEdit;
   const auto value = form.find(key), clear = form.find(clearKey);
-  if (clear && *clear != "1") return false;
-  if (clear && value && !value->empty()) return false;
-  if (clear) target = "";
-  else if (value && !value->empty()) {
+  if (clear && *clear != "1") {
+    return false;
+  }
+  const auto edit = DeviceNetwork::credentialEdit(value ? value->c_str() : nullptr, clear != nullptr);
+  if (edit == CredentialEdit::INVALID) {
+    return false;
+  }
+  if (edit == CredentialEdit::CLEAR) {
+    target = "";
+  } else if (edit == CredentialEdit::REPLACE) {
     target = value->c_str();
-    if (target.length() != value->size()) return false;
+    if (target.length() != value->size()) {
+      return false;
+    }
   }
   return true;
 }
+
 std::string hidden(const std::string& token, uint32_t revision) {
   return "<input type=hidden name=token value=\"" + escape(token) + "\"><input type=hidden name=revision value=\"" +
          std::to_string(revision) + "\">";
@@ -484,10 +496,16 @@ Response Controller::handle(const Request& request, const std::string& hostname,
     const auto result = pending.status == Settings::Status::MISSING ? wifi.current(candidate) : pending;
     if (!result.ok()) return page(observation, 400, errorText(result));
     const auto ssid = form.find("ssid"), password = form.find("wifi_password"), clear = form.find("clear_wifi_password");
-    if (!ssid || (clear && (*clear != "1" || (password && !password->empty())))) return page(observation, 400, "Invalid Wi-Fi form.");
+    const auto edit = DeviceNetwork::credentialEdit(password ? password->c_str() : nullptr, clear != nullptr);
+    if (!ssid || (clear && *clear != "1") || edit == DeviceNetwork::CredentialEdit::INVALID) {
+      return page(observation, 400, "Invalid Wi-Fi form.");
+    }
     candidate.ssid = *ssid;
-    if (clear) candidate.password.clear();
-    else if (password && !password->empty()) candidate.password = *password;
+    if (edit == DeviceNetwork::CredentialEdit::CLEAR) {
+      candidate.password.clear();
+    } else if (edit == DeviceNetwork::CredentialEdit::REPLACE) {
+      candidate.password = *password;
+    }
     const auto staged = wifi.stage(candidate);
     return page(observation, staged.ok() ? 200 : 400, staged.ok() ? "Wi-Fi change saved. Restart when ready." : errorText(staged));
   }

@@ -212,9 +212,21 @@ void cooperativeConnect() {
   Logger logger(nullptr, nullptr);
   HomeAssistant::MQTT publisher(mqtt, logger);
   assert(publisher.beginDevice("stored-ups", "4.0"));
-  const auto& broker = settings.network.mqtt;
-  const DeviceNetwork::BrokerSettings brokerSettings = {broker.serverHostname.c_str(), static_cast<uint16_t>(broker.serverPort),
-                                                        broker.user.c_str(), broker.password.c_str()};
+  DeviceNetwork::BrokerSettings brokerSettings{};
+  assert(Settings::mqttBrokerForSession(settings, brokerSettings) && !brokerSettings.user && !brokerSettings.password);
+
+  auto otherSettings = settings;
+  otherSettings.network.mqtt.password = "saved-password";
+  DeviceNetwork::BrokerSettings otherBroker{};
+  assert(Settings::mqttBrokerForSession(otherSettings, otherBroker) && !otherBroker.user && !otherBroker.password);
+  assert(otherSettings.network.mqtt.password == "saved-password");
+  otherSettings.network.mqtt.user = "monitor";
+  otherSettings.network.mqtt.password = "";
+  assert(Settings::mqttBrokerForSession(otherSettings, otherBroker) && std::strcmp(otherBroker.user, "monitor") == 0 &&
+         otherBroker.password && !*otherBroker.password);
+  otherSettings.network.mqtt.serverHostname = "";
+  assert(Settings::validate(otherSettings).ok() && !Settings::mqttBrokerForSession(otherSettings, otherBroker));
+
   DeviceNetwork::ConnectionWorker worker(mqtt, socket);
   assert(worker.begin(brokerSettings, "stored-ups", publisher.getChargerAvailabilityTopic().c_str(), settings.network.syslog.serverHostname.c_str()));
   assert(!worker.begin(brokerSettings, "another-ups", "other/topic"));
