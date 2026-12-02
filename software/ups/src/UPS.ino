@@ -1286,6 +1286,9 @@ void publishHAConfigurations() {
   if (!settingsReady || !haClient.readyToPublish()) return;
   logger.log(LOG_INFO, "Publishing Home Assistant configurations...");
 
+  const IPAddress ip = WiFi.localIP();
+  haClient.setConfigurationUrl(ip == IPAddress(0, 0, 0, 0) ? String() : String("http://") + ip.toString() + "/");
+
   if (chargerReady) {
     haClient.setDeviceModel(String("UPS ") + bq25798.getPN_enum_string() + " - " + bq25798.getCELL_enum_string() + ", " + bq25798.getPWM_FREQ_enum_string());
   } else if (!chargerHasConnected) {

@@ -63,6 +63,7 @@ class MQTT {
   bool removeConfiguration(String component, String configKey);
   void publishStateIfNeeded(EntityConfig* config, String value, bool force = false);
   void setDeviceModel(String model);
+  void setConfigurationUrl(String url) { configurationUrl = std::move(url); }
   String getConfigTopic(EntityConfig* config);
   String getStateTopic(EntityConfig* config);
   String getCommandTopic(EntityConfig* config);
@@ -78,6 +79,7 @@ class MQTT {
   String deviceName;   // device name, e.g. "energy_monitor" or "monitor1"
   String hwVersion;    // hardware version, e.g. "1.0"
   String deviceModel;  // device model, e.g. "BQ25798 UPS - 4S"
+  String configurationUrl;
   DeviceIdentity identity;
   bool transportAvailable = false;
 };

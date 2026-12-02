@@ -16,6 +16,7 @@ int main(int argc, char** argv) {
   HomeAssistant::MQTT mqtt(transport, logger);
   assert(mqtt.beginDevice("test-ups", "3.3b"));
   mqtt.setTransportAvailable(true);
+  mqtt.setConfigurationUrl("http://192.0.2.10/");
   const char* components[] = {"sensor", "binary_sensor", "sensor", "switch", "text", "button", "update"};
   for (int i = 0; i < 7; ++i) {
     // Independent character buffers catch accidental pointer comparisons of borrowed metadata.
@@ -37,6 +38,7 @@ int main(int argc, char** argv) {
     assert(mqtt.publishConfiguration(&entity));
     JsonDocument doc;
     assert(!deserializeJson(doc, transport.packets.back().payload));
+    assert(doc["device"]["configuration_url"] == "http://192.0.2.10/");
     assert(doc["unique_id"].as<std::string>() == "test-ups_entity_" + std::to_string(i));
     assert(doc["state_topic"].as<std::string>() == "bq25798ups/test-ups/state/entity_" + std::to_string(i) + "_state");
     assert(doc["entity_category"] == (i < 3 ? "diagnostic" : "config"));
@@ -61,10 +63,12 @@ int main(int argc, char** argv) {
   minimal.component = "sensor";
   minimal.config_key = minimal.state_key = "minimal";
   HomeAssistant::EntityConfig entity(minimal);
+  mqtt.setConfigurationUrl("");
   assert(mqtt.publishConfiguration(&entity));
   JsonDocument doc;
   assert(!deserializeJson(doc, transport.packets.back().payload));
   assert(doc["name"] == "minimal");
+  assert(doc["device"]["configuration_url"].isNull());
   for (const char* field : {"icon", "device_class", "state_class", "entity_category", "unit_of_measurement"}) assert(doc[field].isNull());
   minimal.component = "";
   HomeAssistant::EntityConfig invalid(minimal);
