@@ -115,6 +115,12 @@ This workflow owns the Pages artifact; combine any existing website content befo
 using it on a repository that already has a Pages site.
 
 Commit the reviewed source, workflow and matching version header before tagging.
+For the Home Assistant update dialog, add a short Markdown summary in
+`release-notes/YYYYMMDD.revision.md` under `software/ups/`. Use one or two bullets
+about what changed for users. The summary must fit in 255 UTF-8 bytes after
+trimming surrounding whitespace so installed firmware can read it. If the file
+for that version is absent, the dialog shows the firmware version as before.
+The release-notes link still opens the full GitHub release page.
 For the initial branch-based CI check, commit the workflow change and push
 `universal-firmware` (a pushed tag alone does not create that branch):
 

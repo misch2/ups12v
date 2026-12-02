@@ -118,6 +118,7 @@ bool MQTT::_publish(bool isConfiguration, EntityConfig* config, String value, co
     doc["device"]["model"] = deviceModel;
     doc["device"]["hw_version"] = hwVersion;
     doc["device"]["sw_version"] = FIRMWARE_VERSION;
+    if (configurationUrl.length()) doc["device"]["configuration_url"] = configurationUrl;
 
     JsonArray identifiers = doc["device"]["identifiers"].to<JsonArray>();
     identifiers.add(deviceName);
