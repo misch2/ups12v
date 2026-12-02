@@ -7,6 +7,8 @@
 #include "wifi_settings.h"
 
 namespace ConfigWeb {
+enum class Tab;
+
 struct Observation {
   Observation(int cells = 0, bool chargerReady = false) : cells(cells), chargerReady(chargerReady) {}
   int cells;  // Zero means unavailable; never infer cells from voltage.
@@ -33,7 +35,7 @@ class Controller {
 
  private:
   const RuntimeSettings& desired() const;
-  Response page(Observation observation, int code = 200, const std::string& message = "");
+  Response page(Observation observation, Tab tab, int code = 200, const std::string& message = "");
   Response firmwarePage(int code = 200, const std::string& message = "");
   Settings::Service& settings;
   const Hardware::Profile hardware;

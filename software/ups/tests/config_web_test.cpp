@@ -152,7 +152,24 @@ void forms() {
   auto page = f.get();
   assert(page.code == 200);
   noCredentials(page);
+  assert(page.body.find("href=\"/\" aria-current=\"page\">Identity") != std::string::npos);
+  assert(page.body.find("name=\"network.mqtt.haDeviceName\"") != std::string::npos);
+  assert(page.body.find("name=\"network.syslog.myHostname\"") != std::string::npos);
+  assert(page.body.find("name=\"network.mqtt.serverHostname\"") == std::string::npos);
+  assert(page.body.find("name=\"battery.cell.name\"") == std::string::npos);
+  for (const auto* path : {"/settings/services", "/settings/wifi", "/settings/battery", "/settings/power", "/settings/temperature",
+                           "/settings/maintenance"}) {
+    const auto tab = f.get(path);
+    assert(tab.code == 200 && tab.body.find(std::string("href=\"") + path + "\" aria-current=\"page\"") != std::string::npos);
+    assert(tab.body.find("action=/restart") != std::string::npos);
+    noCredentials(tab);
+  }
+  const auto services = f.get("/settings/services");
+  assert(services.body.find("name=mqtt_password") != std::string::npos);
+  assert(services.body.find("name=\"network.syslog.myHostname\"") == std::string::npos);
+  page = f.get("/settings/battery");
   assert(page.body.find("<script>") == std::string::npos && page.body.find("&lt;script&gt;") != std::string::npos);
+  page = f.get("/settings/power");
   assert(page.body.find("name=\"power.output.VOTG_mV\"") == std::string::npos);
   assert(page.body.find("name=\"power.input.retryUnqualifiedAdapter\"") != std::string::npos);
   auto exported = f.get("/export");
@@ -167,8 +184,12 @@ void forms() {
   assert(submit(f, "/save", "&battery.cell.name=Failed").code == 400);
   assert(f.service.desired().battery.cell.name == "Replacement" && f.service.status().desiredRevision == revision);
   f.backend.fail = false;
-  assert(submit(f, "/save", "&power.charger.chargeProfile.fullCell_mV=3900").code == 400);
-  assert(submit(f, "/save", "&power.charger.chargeProfile.fullCell_mV=3900&battery.cell.approx80PercentCapacity_mV=3800").code == 200);
+  const std::string batteryTab = "&tab=" + url("/settings/battery");
+  auto invalidBattery = submit(f, "/save", batteryTab + "&power.charger.chargeProfile.fullCell_mV=3900");
+  assert(invalidBattery.code == 400 && invalidBattery.body.find("href=\"/settings/battery\" aria-current=\"page\"") != std::string::npos);
+  assert(submit(f, "/save", batteryTab + "&power.charger.chargeProfile.fullCell_mV=3900&battery.cell.approx80PercentCapacity_mV=3800").code == 200);
+  assert(submit(f, "/save", batteryTab + "&clear_mqtt_password=1").code == 400);
+  assert(f.service.desired().network.mqtt.password == "PRIVATE_MQTT_PASSWORD");
   f.application.outcome = Settings::ApplyState::DEFERRED;
   f.service.tick(f.application, 2);
   assert(f.get().body.find("Waiting for suitable") != std::string::npos);
@@ -177,7 +198,7 @@ void forms() {
   assert(f.get().body.find("Applied and verified") != std::string::npos);
   assert(submit(f, "/save", "&mqtt_user=&mqtt_password=").code == 200);
   assert(f.service.desired().network.mqtt.password == "PRIVATE_MQTT_PASSWORD");
-  auto changed = submit(f, "/save", "&mqtt_password=REPLACEMENT_PASSWORD");
+  auto changed = submit(f, "/save", "&tab=" + url("/settings/services") + "&mqtt_password=REPLACEMENT_PASSWORD");
   noCredentials(changed);
   assert(changed.code == 200 && f.service.status().restartRequired);
   assert(f.active.network.mqtt.password == "PRIVATE_MQTT_PASSWORD" && f.service.desired().network.mqtt.password == "REPLACEMENT_PASSWORD");
@@ -212,8 +233,9 @@ void forms() {
   assert(f.controller.handle(request, "test-ups", "192.0.2.4", {}).code == 409);
   request = post(f, "/save"); request.contentType = "application/json";
   assert(f.controller.handle(request, "test-ups", "192.0.2.4", {}).code == 415);
-  const auto restart = submit(f, "/restart");
+  const auto restart = submit(f, "/restart", "&tab=" + url("/settings/wifi"));
   assert(restart.restart && !f.controller.restartDue(1000));
+  assert(restart.body.find("href=\"/settings/wifi\" aria-current=\"page\"") != std::string::npos);
   f.controller.responseSent(true, UINT32_MAX - 100);
   assert(!f.controller.restartDue(198) && f.controller.restartDue(199));
   std::puts("web: forms, escaping, export/import, credentials, validation, save/apply status, stale forms, "
@@ -222,7 +244,7 @@ void forms() {
 
 void variantsAndCommissioning() {
   Fixture pmid(Hardware::kV1Esp32);
-  const auto page = pmid.get();
+  const auto page = pmid.get("/settings/power");
   assert(page.body.find("name=\"power.output.VOTG_mV\"") != std::string::npos);
   assert(page.body.find("name=\"power.input.retryUnqualifiedAdapter\"") == std::string::npos);
   assert(submit(pmid, "/save", "&power.output.VOTG_mV=11900").code == 200);
@@ -236,7 +258,10 @@ void variantsAndCommissioning() {
   ConfigWeb::Request request;
   request.method = "POST"; request.path = "/save"; request.host = "192.0.2.4";
   request.contentType = "application/x-www-form-urlencoded";
-  request.body = "token=" + kToken + "&revision=0&network.mqtt.haDeviceName=new-ups";
+  request.body = "token=" + kToken + "&revision=0&tab=" + url("/settings/services") + "&network.mqtt.serverHostname=new-broker";
+  assert(controller.handle(request, "ups-setup-example", "192.0.2.4", {}).code == 400);
+  assert(service.status().desiredRevision == 0);
+  request.body = "token=" + kToken + "&revision=0&tab=" + url("/") + "&network.mqtt.haDeviceName=new-ups";
   assert(controller.handle(request, "ups-setup-example", "192.0.2.4", {}).code == 200);
   assert(service.desired().network.mqtt.haDeviceName == "new-ups" && service.status().restartRequired);
   request.method = "GET"; request.path = "/";
@@ -247,10 +272,13 @@ void variantsAndCommissioning() {
 
 void wifiChanges() {
   Fixture f;
-  assert(submit(f, "/wifi", "&ssid=NEW_NETWORK&wifi_password=").code == 200 && sdkWrites == 0);
+  const auto staged = submit(f, "/wifi", "&ssid=NEW_NETWORK&wifi_password=");
+  assert(staged.code == 200 && sdkWrites == 0);
+  assert(staged.body.find("href=\"/settings/wifi\" aria-current=\"page\"") != std::string::npos);
+  assert(staged.body.find("Staged network: NEW_NETWORK") != std::string::npos);
   Settings::WifiCredentials pending;
   assert(f.wifi.pending(pending).ok() && pending.ssid == "NEW_NETWORK" && pending.password == "PRIVATE_WIFI_PASSWORD");
-  noCredentials(f.get());
+  noCredentials(staged);
   assert(submit(f, "/wifi/cancel").code == 200 && f.wifi.pending(pending).status == Status::MISSING);
   assert(submit(f, "/wifi", "&ssid=NEW_NETWORK&wifi_password=short").code == 400);
   assert(submit(f, "/wifi", "&ssid=NEW_NETWORK&wifi_password=REPLACEMENT_PASSWORD").code == 200);
@@ -293,7 +321,7 @@ void recoveryForms() {
   Recovery::Manager recovery(backend, driver);
   assert(recovery.begin("001122334455", true, 0).ok());
   f.controller.setRecovery(&recovery);
-  const auto page = f.get();
+  const auto page = f.get("/settings/maintenance");
   assert(page.body.find("ups-setup-001122334455") != std::string::npos);
   assert(page.body.find("AP password: <strong>0123456789abcdef") != std::string::npos);
   noCredentials(page);  // Existing Wi-Fi/MQTT secrets are still never returned.

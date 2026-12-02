@@ -14,13 +14,15 @@ protection. Use the device IP or hostname directly, rather than a reverse proxy.
 
 1. Review the hardware version, power path and charger-reported cell count at the
    top. These are read-only; cell count is unavailable when the charger is not ready.
-2. Edit the battery, charging, input, sensor or service settings and select **Save
-   settings**. Dependent fields can be changed together. The device ID is editable
-   only before commissioning; display names remain Home Assistant-managed.
+2. Select the tab with the settings you want to edit, then use its **Save**
+   button. **Identity** opens first and is where you set the device ID before
+   commissioning. Home Assistant manages display names. **Battery and charging**
+   lets you save related limits and charging targets together.
 3. Check the returned result, then select **Refresh status**. Metadata applies in
    the main loop; power settings can remain pending, deferred or failed/retrying.
    A successful save alone does not establish that charger registers changed.
-4. For MQTT/syslog changes, select **Restart device** when ready. The reply is sent
+4. For MQTT/syslog changes, select **Restart device** under **Apply changes** on
+   any settings tab when ready. The reply is sent
    before restart is scheduled. Reload the page after restarting, because the old
    request token is no longer valid.
 
@@ -35,11 +37,11 @@ username to use anonymous MQTT, or clear the password to send an empty password
 with a saved username. Entering a replacement and selecting Clear together is
 rejected. Password fields and status hide saved credentials. Request bodies are
 excluded from logs.
-The recovery AP password is deliberately shown under Setup and recovery.
+The recovery AP password is shown under **Maintenance** → **Setup and recovery**.
 
 ## Wi-Fi changes
 
-Wi-Fi has a separate **Stage Wi-Fi change** form. Blank password preserves the
+On the **Wi-Fi** tab, use **Stage Wi-Fi change**. Blank password preserves the
 staged password, or the current saved password if nothing is staged. The Clear
 checkbox explicitly selects an open network. SSIDs support up to 32 bytes;
 passwords are empty, 8..63 bytes, or a 64-digit hexadecimal PSK.
@@ -59,8 +61,9 @@ Forget Wi-Fi clears even an invalid staged Wi-Fi record while preserving the ID.
 
 ## Export and import
 
-**Export settings** downloads the existing redacted JSON format. Paste that record
-into **Import settings** to validate and save it through the same service. Hardware
+On the **Maintenance** tab, **Export settings** downloads the redacted JSON
+record. Paste that record into **Import and export** and select **Import and save**
+to validate and save it through the same service. Hardware
 compatibility and the provisioned device ID must match. MQTT credentials are
 preserved locally; Wi-Fi and MQTT credentials are excluded from export/import.
 
