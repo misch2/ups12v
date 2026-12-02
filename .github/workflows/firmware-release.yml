@@ -121,7 +121,8 @@ jobs:
         run: |
           python software/ups/tools/firmware_release.py assemble \
             --header software/ups/include/version.h --tag "$FIRMWARE_TAG" \
-            --repository "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --staged staged --output dist
+            --repository "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --staged staged --output dist \
+            --release-notes-dir software/ups/release-notes
       - uses: actions/upload-artifact@v7
         with:
           name: firmware-release

@@ -20,6 +20,7 @@ VARIANTS = {
     "ups_v4_esp32c3": {"version": "4.0", "mcu": "esp32c3", "power_path": "sys"},
 }
 MAX_MANIFEST_BYTES = 8192
+MAX_RELEASE_SUMMARY_BYTES = 255  # FirmwareUpdate::Offer reserves one byte for the terminator.
 
 
 def version_key(version):
@@ -92,9 +93,24 @@ def stage_variant(build, output, variant, repository, version, commit):
     return metadata
 
 
-def assemble(staged, output, repository, version, commit):
+def read_release_summary(directory, version):
+    if directory is not None:
+        path = directory / (version + ".md")
+        try:
+            summary = path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            pass
+        else:
+            if not summary or "\0" in summary or len(summary.encode("utf-8")) > MAX_RELEASE_SUMMARY_BYTES:
+                raise ValueError(f"{path}: release summary must be nonempty UTF-8, at most {MAX_RELEASE_SUMMARY_BYTES} bytes, without NUL")
+            return summary
+    return "UPS firmware " + version
+
+
+def assemble(staged, output, repository, version, commit, release_notes_dir=None):
     validate_source(repository, commit)
     version_key(version)
+    summary = read_release_summary(release_notes_dir, version)
     expected = {name + suffix for name in VARIANTS for suffix in (".bin", ".json")}
     if {path.name for path in staged.iterdir()} != expected:
         raise ValueError("release requires exactly all three staged images and metadata files")
@@ -119,7 +135,7 @@ def assemble(staged, output, repository, version, commit):
     manifest = {
         "schema": 1, "version": version, "source_commit": commit,
         "release_url": f"https://github.com/{repository}/releases/tag/fw-{version}",
-        "release_summary": "UPS firmware " + version, "variants": variants,
+        "release_summary": summary, "variants": variants,
     }
     encoded = json_bytes(manifest)
     if len(encoded) > MAX_MANIFEST_BYTES:
@@ -191,6 +207,7 @@ def main(argv=None):
     stage.add_argument("--variant", choices=VARIANTS, required=True)
     stage.add_argument("--build", type=Path, required=True)
     bundle.add_argument("--staged", type=Path, required=True)
+    bundle.add_argument("--release-notes-dir", type=Path, help="directory containing optional YYYYMMDD.revision.md summaries")
     site = commands.add_parser("site")
     site.add_argument("--manifest", type=Path, required=True)
     site.add_argument("--output", type=Path, required=True)
@@ -207,7 +224,7 @@ def main(argv=None):
                 stage_variant(args.build, args.output, args.variant, args.repository, value, args.commit)
                 print(args.variant + ": staged with verified image length/hash and generated-slot fit")
             else:
-                assemble(args.staged, args.output, args.repository, value, args.commit)
+                assemble(args.staged, args.output, args.repository, value, args.commit, args.release_notes_dir)
                 print("Release assembled: all three variants, manifest.json and SHA256SUMS")
     except (OSError, ValueError) as error:
         print("Release preparation failed: " + str(error), file=sys.stderr)

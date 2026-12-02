@@ -66,6 +66,7 @@ class ReleaseTests(unittest.TestCase):
         manifest = self.assemble()
         self.assertEqual(set(manifest["variants"]), set(release.VARIANTS))
         self.assertEqual(manifest["source_commit"], COMMIT)
+        self.assertEqual(manifest["release_summary"], "UPS firmware " + VERSION)
         self.assertLessEqual((self.bundle / "manifest.json").stat().st_size, release.MAX_MANIFEST_BYTES)
         for name, value in manifest["variants"].items():
             image = (self.bundle / (name + ".bin")).read_bytes()
@@ -100,10 +101,25 @@ class ReleaseTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.stage_all()
+        summary = "- Open settings from Home Assistant.\n- Improved Wi-Fi diagnostics."
+        (self.root / (VERSION + ".md")).write_text(summary + "\n", encoding="utf-8")
         result = subprocess.run(command + ["assemble"] + common + ["--repository", REPOSITORY, "--commit", COMMIT,
-                                "--staged", str(self.staged), "--output", str(self.bundle)], capture_output=True, text=True)
+                                "--staged", str(self.staged), "--output", str(self.bundle),
+                                "--release-notes-dir", str(self.root)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads((self.bundle / "manifest.json").read_text())["version"], VERSION)
+        manifest = json.loads((self.bundle / "manifest.json").read_text())
+        self.assertEqual(manifest["version"], VERSION)
+        self.assertEqual(manifest["release_summary"], summary)
+
+    def test_release_summary_respects_client_utf8_byte_limit(self):
+        path = self.root / (VERSION + ".md")
+        limit = "\u00e9" * 127 + "!"
+        path.write_text(limit, encoding="utf-8")
+        self.assertEqual(release.read_release_summary(self.root, VERSION), limit)
+        for invalid in (limit + "!", "  \n", "One\0two"):
+            path.write_text(invalid, encoding="utf-8")
+            with self.subTest(summary=invalid), self.assertRaisesRegex(ValueError, "255 bytes"):
+                release.read_release_summary(self.root, VERSION)
 
     def test_mixed_version_commit_hardware_or_tampered_image(self):
         self.stage_all()
