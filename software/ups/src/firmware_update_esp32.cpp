@@ -33,11 +33,11 @@ class HttpsSource : public Source {
     if (client) esp_http_client_cleanup(client);
   }
   bool open(const char* url, uint32_t deadlineMs) {
+    started = millis();
     details.heapBefore = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     details.largestBefore = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!url || std::strncmp(url, "https://", 8) != 0) return fail(NetworkStage::SECURITY);
     deadline = deadlineMs;
-    started = millis();
     esp_http_client_config_t config{};
     config.url = url;
     config.crt_bundle_attach = esp_crt_bundle_attach;
@@ -67,6 +67,7 @@ class HttpsSource : public Source {
       // The IDF updates transport type for each Location; never follow an HTTPS downgrade.
       const auto redirected = esp_http_client_set_redirection(client);
       if (redirected != ESP_OK) return fail(NetworkStage::REDIRECT, redirected);
+      ++details.redirects;
       esp_http_client_close(client);
     }
     return fail(NetworkStage::REDIRECT);
@@ -92,6 +93,7 @@ class HttpsSource : public Source {
       break;
     }
     details.stage = NetworkStage::COMPLETE;
+    details.elapsedMs = millis() - started;
     return 0;
   }
   const NetworkDiagnostics& diagnostics() const { return details; }
@@ -106,6 +108,7 @@ class HttpsSource : public Source {
     details.largestAtFailure = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     details.stage = stage;
     details.sdkError = sdkError;
+    details.elapsedMs = millis() - started;
     if (client && attemptedOpen) {
       details.httpStatus = esp_http_client_get_status_code(client);
       details.socketError = esp_http_client_get_errno(client);
@@ -137,14 +140,20 @@ class UpdateFlash : public Flash {
   ~UpdateFlash() { abort(); }
   uint32_t capacity() const override { return inactiveCapacity(); }
   bool begin(uint32_t size) override {
-    if (Update.isRunning()) return false;
+    if (Update.isRunning()) return fail(FlashStage::BUSY, 0);
     Update.onProgress(nullptr);  // No callback inherited from a previous ArduinoOTA attempt in this worker.
     owned = Update.begin(size, U_FLASH);
-    return owned;
+    if (!owned) return fail(FlashStage::BEGIN, Update.getError());
+    return true;
   }
-  bool write(uint8_t* bytes, size_t count) override { return owned && Update.write(bytes, count) == count; }
+  bool write(uint8_t* bytes, size_t count) override {
+    const size_t written = owned ? Update.write(bytes, count) : 0;
+    details.bytesAccepted += written;
+    if (written != count) return fail(FlashStage::WRITE, Update.getError());
+    return true;
+  }
   bool finish() override {
-    if (!owned || !Update.end(false)) return false;
+    if (!owned || !Update.end(false)) return fail(FlashStage::FINISH, Update.getError());
     owned = false;
     return true;
   }
@@ -154,9 +163,19 @@ class UpdateFlash : public Flash {
       owned = false;
     }
   }
+  const FlashDiagnostics& diagnostics() const { return details; }
 
  private:
   bool owned = false;
+  FlashDiagnostics details;
+
+  bool fail(FlashStage stage, uint8_t code) {
+    details.stage = stage;
+    details.updateError = code;
+    details.heapAtFailure = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    details.largestAtFailure = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    return false;
+  }
 };
 
 class QueueReporter : public Reporter {
@@ -248,7 +267,9 @@ Result Esp32Backend::execute(const Job& job) {
     Sha256 digest;
     UpdateFlash flash;
     QueueReporter reporter(progressQueue);
-    return finish(transfer(job.candidate, hardware, source, flash, digest, reporter));
+    const auto error = transfer(job.candidate, hardware, source, flash, digest, reporter);
+    result.flash = flash.diagnostics();
+    return finish(error);
   }
 }
 }  // namespace FirmwareUpdate

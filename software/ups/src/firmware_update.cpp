@@ -156,6 +156,17 @@ String stateJson(const Service& service) {
   diagnostics["largest_block_before"] = network.largestBefore;
   diagnostics["heap_at_failure"] = network.heapAtFailure;
   diagnostics["largest_block_at_failure"] = network.largestAtFailure;
+  diagnostics["redirects"] = network.redirects;
+  diagnostics["elapsed_ms"] = network.elapsedMs;
+  if (service.error() == Error::FLASH) {
+    const auto& flash = service.flashDiagnostics();
+    auto failure = details["flash"].to<JsonObject>();
+    failure["stage"] = flashStageName(flash.stage);
+    failure["update_error"] = flash.updateError;
+    failure["bytes_accepted"] = flash.bytesAccepted;
+    failure["heap_at_failure"] = flash.heapAtFailure;
+    failure["largest_block_at_failure"] = flash.largestAtFailure;
+  }
   if (service.hasOffer()) details["feed_version"] = service.offer().version;
   if (document.overflowed()) return {};
   // HTTPS runs concurrently. Reserve once through Arduino String's fallible API.
@@ -187,6 +198,7 @@ void Service::tick(uint32_t now, bool networkReady, bool timeReady, bool mayInst
     }
     lastError = result.error;
     lastNetwork = result.network;
+    lastFlash = result.flash;
     ++networkGeneration;
     if (result.error != Error::NONE)
       currentState = State::FAILED;
@@ -347,6 +359,21 @@ const char* networkStageName(NetworkStage stage) {
       return "HTTPS required";
     case NetworkStage::COMPLETE:
       return "complete";
+    default:
+      return "none";
+  }
+}
+
+const char* flashStageName(FlashStage stage) {
+  switch (stage) {
+    case FlashStage::BUSY:
+      return "busy";
+    case FlashStage::BEGIN:
+      return "begin";
+    case FlashStage::WRITE:
+      return "write";
+    case FlashStage::FINISH:
+      return "finish";
     default:
       return "none";
   }

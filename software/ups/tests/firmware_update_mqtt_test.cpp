@@ -199,6 +199,19 @@ void explicitVersionAndSession() {
   state = f.packet(false);
   assert(!state["update"]["in_progress"].as<bool>() && state["update"]["update_percentage"].isNull());
   assert(state["details"]["error"] == "SHA-256 mismatch" && !f.service.rebootPending());
+
+  f.send(f.command());
+  f.service.tick(6, true, true, true);
+  f.backend.result.error = Error::FLASH;
+  f.backend.result.flash.stage = FlashStage::WRITE;
+  f.backend.result.flash.updateError = 1;
+  f.backend.result.flash.bytesAccepted = 1024;
+  f.backend.ready = true;
+  f.service.tick(7, true, true, true);
+  f.publish();
+  auto failure = f.packet(false);
+  assert(failure["details"]["flash"]["stage"] == "write" && failure["details"]["flash"]["update_error"] == 1);
+  assert(failure["details"]["flash"]["bytes_accepted"] == 1024 && !f.service.rebootPending());
 }
 
 void currentAndCompletion() {

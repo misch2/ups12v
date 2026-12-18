@@ -233,6 +233,7 @@ int main() {
   assert(backend.check());
   runTask();
   assert(backend.poll(result) && result.error == Error::NETWORK && result.network.stage == NetworkStage::CONNECT && clients == 0);
+  assert(result.network.redirects == 2 && result.network.elapsedMs == 20000);
   connectionDelay = 16000;
   responses = {HttpResponse(200, manifest())};
   assert(backend.check());
@@ -256,13 +257,14 @@ int main() {
   image[0] = char(0xe9);
   image[12] = 5;
   image[13] = 0;
-  for (int scenario = 0; scenario < 8; ++scenario) {
+  for (int scenario = 0; scenario < 9; ++scenario) {
     Update = UpdateClass{};
     wrongHash = scenario == 1;
     digested = 0;
     Update.failWrite = scenario == 2;
     Update.failEnd = scenario == 3;
     Update.running = scenario == 7;
+    Update.failBegin = scenario == 8;
     responses = {HttpResponse(302, ""), HttpResponse(200, scenario == 4 ? image.substr(0, 1000) : image, scenario == 5 ? 2000 : scenario == 6 ? -1 : 2048)};
     responses.back().requestTarget = "/github-production-release-asset/file?sig=" + std::string(830, 'a');
     assert(backend.install(candidate()) && !Update.selected);
@@ -273,7 +275,21 @@ int main() {
     } else {
       assert(result.error != Error::NONE && !Update.selected);
     }
-    if (scenario == 7) assert(Update.running && Update.aborts == 0);  // Never abort another updater's transaction.
+    if (scenario == 2) {
+      assert(result.error == Error::FLASH && result.flash.stage == FlashStage::WRITE && result.flash.updateError == 1);
+      assert(result.flash.bytesAccepted == 0 && result.flash.heapAtFailure == 64000 && result.flash.largestAtFailure == 32000);
+      assert(Update.aborts == 1 && Update.getError() == 12);
+    }
+    if (scenario == 3) {
+      assert(result.error == Error::FLASH && result.flash.stage == FlashStage::FINISH && result.flash.updateError == 9);
+      assert(result.flash.bytesAccepted == image.size() && Update.aborts == 1);
+    }
+    if (scenario == 7) {
+      assert(result.error == Error::FLASH && result.flash.stage == FlashStage::BUSY && Update.running && Update.aborts == 0);
+    }
+    if (scenario == 8) {
+      assert(result.error == Error::FLASH && result.flash.stage == FlashStage::BEGIN && result.flash.updateError == 0 && Update.aborts == 0);
+    }
   }
   responses = {HttpResponse(200, image, image.size())};
   for (const bool resumes : {true, false}) {

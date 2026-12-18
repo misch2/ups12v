@@ -1839,11 +1839,16 @@ void serviceFirmwareUpdates() {
                FirmwareUpdate::errorName(firmwareUpdates.error()), firmwareUpdates.hasOffer() ? firmwareUpdates.offer().version : "unknown");
     if (previous == FirmwareUpdate::State::FAILED && firmwareUpdates.error() == FirmwareUpdate::Error::NETWORK) {
       const auto& network = firmwareUpdates.networkDiagnostics();
-      logger.log(LOG_ERR, "Firmware HTTPS: stage=%s http=%d sdk=0x%x tls_sdk=0x%x tls=%d verify=0x%x errno=%d utc=%lld.",
-                 FirmwareUpdate::networkStageName(network.stage), network.httpStatus, unsigned(network.sdkError), unsigned(network.tlsSdkError),
-                 network.tlsError, unsigned(network.verifyFlags), network.socketError, static_cast<long long>(now));
+      logger.log(LOG_ERR, "Firmware HTTPS: stage=%s redirects=%u elapsed_ms=%u http=%d sdk=0x%x tls_sdk=0x%x tls=%d verify=0x%x errno=%d utc=%lld.",
+                 FirmwareUpdate::networkStageName(network.stage), unsigned(network.redirects), unsigned(network.elapsedMs), network.httpStatus,
+                 unsigned(network.sdkError), unsigned(network.tlsSdkError), network.tlsError, unsigned(network.verifyFlags), network.socketError,
+                 static_cast<long long>(now));
       logger.log(LOG_ERR, "Firmware HTTPS heap: before=%u largest=%u; failure=%u largest=%u.", unsigned(network.heapBefore), unsigned(network.largestBefore),
                  unsigned(network.heapAtFailure), unsigned(network.largestAtFailure));
+    } else if (previous == FirmwareUpdate::State::FAILED && firmwareUpdates.error() == FirmwareUpdate::Error::FLASH) {
+      const auto& flash = firmwareUpdates.flashDiagnostics();
+      logger.log(LOG_ERR, "Firmware flash: stage=%s update_error=%u bytes_accepted=%u heap=%u largest=%u.", FirmwareUpdate::flashStageName(flash.stage),
+                 unsigned(flash.updateError), unsigned(flash.bytesAccepted), unsigned(flash.heapAtFailure), unsigned(flash.largestAtFailure));
     }
   }
   static bool rebootScheduled = false;

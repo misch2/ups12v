@@ -16,12 +16,20 @@ enum class Error { NONE, BUSY, NO_OFFER, VERSION, MANIFEST, HARDWARE, URL, CAPAC
 enum class State { IDLE, WAIT_NETWORK, WAIT_TIME, CHECKING, CURRENT, AVAILABLE, INSTALL_QUEUED, INSTALLING, REBOOT_PENDING, FAILED };
 enum class JobKind { CHECK, INSTALL };
 enum class NetworkStage { NONE, INIT, CONNECT, HEADERS, STATUS, REDIRECT, READ, DEADLINE, SECURITY, COMPLETE };
+enum class FlashStage { NONE, BUSY, BEGIN, WRITE, FINISH };
 struct NetworkDiagnostics {
   NetworkStage stage = NetworkStage::NONE;
   int sdkError = 0, tlsSdkError = 0, tlsError = 0, verifyFlags = 0, socketError = 0, httpStatus = 0;
   uint32_t heapBefore = 0, largestBefore = 0, heapAtFailure = 0, largestAtFailure = 0;
+  uint32_t redirects = 0, elapsedMs = 0;
+};
+struct FlashDiagnostics {
+  FlashStage stage = FlashStage::NONE;
+  uint8_t updateError = 0;
+  uint32_t bytesAccepted = 0, heapAtFailure = 0, largestAtFailure = 0;
 };
 const char* networkStageName(NetworkStage stage);
+const char* flashStageName(FlashStage stage);
 
 // Owned POD messages, safe to copy through FreeRTOS queues. No borrowed settings/credentials.
 struct Candidate {
@@ -37,6 +45,7 @@ struct Result {
   Error error = Error::NONE;
   Candidate candidate;
   NetworkDiagnostics network;
+  FlashDiagnostics flash;
 };
 struct Progress {
   uint32_t bytes = 0;
@@ -77,6 +86,7 @@ class Service {
   Error error() const { return lastError; }
   Error commandError() const { return lastCommandError; }
   const NetworkDiagnostics& networkDiagnostics() const { return lastNetwork; }
+  const FlashDiagnostics& flashDiagnostics() const { return lastFlash; }
   uint32_t networkRevision() const { return networkGeneration; }
   void recordCommandResult(Error error) { lastCommandError = error; }
   const Candidate& offer() const { return candidate; }
@@ -96,6 +106,7 @@ class Service {
   Error lastError = Error::NONE;
   Error lastCommandError = Error::NONE;
   NetworkDiagnostics lastNetwork;
+  FlashDiagnostics lastFlash;
   uint32_t networkGeneration = 0;
   Candidate candidate;
   Progress currentProgress;

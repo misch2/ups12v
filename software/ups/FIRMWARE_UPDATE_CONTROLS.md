@@ -92,7 +92,14 @@ failed. A second `Firmware HTTPS heap:` line and the network JSON show free
 internal RAM and largest contiguous blocks before setup and at failure. A
 certificate verification code (`0x2700`) requires its own diagnosis; zero verify
 flags do not exclude it because the SDK may lose those flags after handshake
-failure. The compact trust bundle reduces CA parsing RAM without changing roots.
+failure. `redirects` counts followed redirects and `elapsed_ms` measures time
+since the HTTPS request started. The trust roots are listed in [the update trust bundle](certs/README.md).
+
+A `Firmware flash:` line and `details.flash` identify whether Arduino Update was
+busy, failed to start, failed during a write, or failed to finish. They report the
+original Update error before cleanup, the number of bytes accepted by its writer
+and the available internal heap at failure. Accepted bytes can include buffered
+data. An Update error of zero means the library supplied no error code.
 
 Discovery uses bracket lookups for JSON keys, including `value_json['update']`.
 Jinja's dot lookup selects the dictionary's `update` method before its JSON key.
