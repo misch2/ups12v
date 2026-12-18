@@ -162,7 +162,7 @@ String stateJson(const Service& service) {
     const auto& flash = service.flashDiagnostics();
     auto failure = details["flash"].to<JsonObject>();
     failure["stage"] = flashStageName(flash.stage);
-    failure["update_error"] = flash.updateError;
+    failure["sdk_error"] = flash.sdkError;
     failure["bytes_accepted"] = flash.bytesAccepted;
     failure["heap_at_failure"] = flash.heapAtFailure;
     failure["largest_block_at_failure"] = flash.largestAtFailure;
@@ -200,9 +200,10 @@ void Service::tick(uint32_t now, bool networkReady, bool timeReady, bool mayInst
     lastNetwork = result.network;
     lastFlash = result.flash;
     ++networkGeneration;
-    if (result.error != Error::NONE)
+    if (result.error != Error::NONE) {
+      if (wasInstalling) lastCheck = now;  // Keep the result visible for the retry interval after installation ends.
       currentState = State::FAILED;
-    else if (result.kind == JobKind::CHECK) {
+    } else if (result.kind == JobKind::CHECK) {
       candidate = result.candidate;
       haveOffer = true;
       ++offerGeneration;
@@ -374,6 +375,8 @@ const char* flashStageName(FlashStage stage) {
       return "write";
     case FlashStage::FINISH:
       return "finish";
+    case FlashStage::ACTIVATE:
+      return "activate";
     default:
       return "none";
   }

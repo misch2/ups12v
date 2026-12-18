@@ -26,11 +26,13 @@ Only the expected versioned URLs in `misch2/ups12v` releases are accepted.
 Before flashing, the service checks the actual installed inactive partition and
 refuses a missing slot or the running partition. It checks content length when
 supplied, exact streamed length in all cases, ESP image magic and target chip,
-and SHA-256 over the downloaded bytes. Only after the digest matches does
-`Update.end(false)` finalize and select the next boot image. Errors abort the
-owned transaction and do not request a reboot. NVS and the partition layout are
-not rewritten. This does not add a post-boot health check or automatic rollback;
-retain the [migration and recovery record](MIGRATION.md).
+and SHA-256 over the downloaded bytes. ESP-IDF OTA writes and erases the inactive
+slot sequentially. This avoids Arduino Update's 4 KiB heap buffer, which failed on
+UPS1 while an HTTPS connection was open. The worker releases the connection at
+EOF. After the digest matches, `esp_ota_end()` validates the image and
+`esp_ota_set_boot_partition()` selects it for the next boot. On error the worker
+aborts any open transaction and leaves the boot selection and NVS intact. For
+recovery options, see the [migration and recovery record](MIGRATION.md).
 
 ## Main-loop coordination
 
@@ -69,7 +71,9 @@ immediately. Unchanged state is detected before constructing JSON.
 Web installation is scheduled only after its response finishes, then dispatched
 after the existing 300 ms action delay. In-flight reset/action replies also block
 competing HA installs. Dropped replies schedule nothing. The read-only firmware
-page remains accessible during installation; queued installs can be cancelled.
+page shows the start, connection and byte progress as they occur. Queued installs
+can be cancelled. Automatic feed checks wait for the applicable retry interval
+after a failed installation so the result remains visible.
 
 MQTT's device LWT is now `bq25798ups/<id>/availability`. Charger-dependent entities
 require both that topic and the existing `/charger/availability` topic to be

@@ -41,10 +41,10 @@ struct Response {
   bool attachment = false;
   DeviceAction action = DeviceAction::NONE;
   std::string actionValue;
-  String jsonBody;
+  String bufferedBody;
 
-  const char* bodyData() const { return jsonBody.length() ? jsonBody.c_str() : body.data(); }
-  size_t bodySize() const { return jsonBody.length() ? jsonBody.length() : body.size(); }
+  const char* bodyData() const { return bufferedBody.length() ? bufferedBody.c_str() : body.data(); }
+  size_t bodySize() const { return bufferedBody.length() ? bufferedBody.length() : body.size(); }
 };
 
 std::string responseHeaders(const Response& response);

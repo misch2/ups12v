@@ -36,7 +36,9 @@ Open `http://<UPS-IP>/firmware`, also linked from the configuration page:
   changes before dispatch, reload and choose again.
 - **Cancel queued installation** is available while waiting to start. Flashing
   cannot be cancelled once started.
-- The firmware page refreshes every three seconds during checking/installation.
+- The firmware page shows the installation request immediately and refreshes once
+  per second while installation is active. It shows the connection phase before
+  displaying download progress. Checks refresh every three seconds.
   Status is also available read-only at `GET /firmware/status`.
 
 The same LAN/Host/origin/request-token protection as settings applies to every
@@ -89,17 +91,16 @@ The state line labels the previous outcome as `last error`; the detailed HTTPS
 error line is emitted on failure, rather than again when the next check starts.
 TLS code 24960 (`0x6180`, the SDK reports the magnitude) means cipher allocation
 failed. A second `Firmware HTTPS heap:` line and the network JSON show free
-internal RAM and largest contiguous blocks before setup and at failure. A
+internal RAM and largest contiguous blocks before the latest connection attempt
+and at failure. A
 certificate verification code (`0x2700`) requires its own diagnosis; zero verify
 flags do not exclude it because the SDK may lose those flags after handshake
 failure. `redirects` counts followed redirects and `elapsed_ms` measures time
 since the HTTPS request started. The trust roots are listed in [the update trust bundle](certs/README.md).
 
-A `Firmware flash:` line and `details.flash` identify whether Arduino Update was
-busy, failed to start, failed during a write, or failed to finish. They report the
-original Update error before cleanup, the number of bytes accepted by its writer
-and the available internal heap at failure. Accepted bytes can include buffered
-data. An Update error of zero means the library supplied no error code.
+A `Firmware flash:` line and `details.flash` identify a busy push updater or a
+failure during begin, write, finish or boot-slot activation. They report the
+ESP-IDF error code, the bytes accepted by the writer and internal heap at failure.
 
 Discovery uses bracket lookups for JSON keys, including `value_json['update']`.
 Jinja's dot lookup selects the dictionary's `update` method before its JSON key.

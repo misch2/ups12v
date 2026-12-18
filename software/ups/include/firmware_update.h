@@ -16,7 +16,7 @@ enum class Error { NONE, BUSY, NO_OFFER, VERSION, MANIFEST, HARDWARE, URL, CAPAC
 enum class State { IDLE, WAIT_NETWORK, WAIT_TIME, CHECKING, CURRENT, AVAILABLE, INSTALL_QUEUED, INSTALLING, REBOOT_PENDING, FAILED };
 enum class JobKind { CHECK, INSTALL };
 enum class NetworkStage { NONE, INIT, CONNECT, HEADERS, STATUS, REDIRECT, READ, DEADLINE, SECURITY, COMPLETE };
-enum class FlashStage { NONE, BUSY, BEGIN, WRITE, FINISH };
+enum class FlashStage { NONE, BUSY, BEGIN, WRITE, FINISH, ACTIVATE };
 struct NetworkDiagnostics {
   NetworkStage stage = NetworkStage::NONE;
   int sdkError = 0, tlsSdkError = 0, tlsError = 0, verifyFlags = 0, socketError = 0, httpStatus = 0;
@@ -25,7 +25,7 @@ struct NetworkDiagnostics {
 };
 struct FlashDiagnostics {
   FlashStage stage = FlashStage::NONE;
-  uint8_t updateError = 0;
+  int sdkError = 0;
   uint32_t bytesAccepted = 0, heapAtFailure = 0, largestAtFailure = 0;
 };
 const char* networkStageName(NetworkStage stage);

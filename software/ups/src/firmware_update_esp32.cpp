@@ -22,15 +22,15 @@ constexpr uint32_t kReadTimeoutMs = 5000;
 // redirects include a signed query that can exceed the default 512 bytes.
 constexpr int kRequestBufferBytes = 2048;
 
-uint32_t inactiveCapacity() {
+const esp_partition_t* inactivePartition() {
   const auto next = esp_ota_get_next_update_partition(nullptr);
   const auto running = esp_ota_get_running_partition();
-  return next && running && next->address != running->address ? next->size : 0;
+  return next && running && next->address != running->address ? next : nullptr;
 }
 class HttpsSource : public Source {
  public:
   ~HttpsSource() {
-    if (client) esp_http_client_cleanup(client);
+    close();
   }
   bool open(const char* url, uint32_t deadlineMs) {
     started = millis();
@@ -55,6 +55,8 @@ class HttpsSource : public Source {
       if (elapsed >= deadline) return fail(NetworkStage::DEADLINE, ESP_ERR_TIMEOUT);
       if (esp_http_client_get_transport_type(client) != HTTP_TRANSPORT_OVER_SSL) return fail(NetworkStage::SECURITY);
       esp_http_client_set_timeout_ms(client, std::min(kConnectTimeoutMs, deadline - elapsed));
+      details.heapBefore = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+      details.largestBefore = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
       attemptedOpen = true;
       const auto opened = esp_http_client_open(client, 0);
       if (opened != ESP_OK) return fail(NetworkStage::CONNECT, opened);
@@ -74,6 +76,7 @@ class HttpsSource : public Source {
   }
   int64_t length() const override { return esp_http_client_get_content_length(client); }
   int read(uint8_t* bytes, size_t count) override {
+    if (!client) return details.stage == NetworkStage::COMPLETE ? 0 : -1;
     for (;;) {
       const uint32_t elapsed = millis() - started;
       if (elapsed >= deadline) {
@@ -94,6 +97,7 @@ class HttpsSource : public Source {
     }
     details.stage = NetworkStage::COMPLETE;
     details.elapsedMs = millis() - started;
+    close();  // Release TLS before SHA/image validation or manifest parsing.
     return 0;
   }
   const NetworkDiagnostics& diagnostics() const { return details; }
@@ -103,6 +107,11 @@ class HttpsSource : public Source {
   uint32_t started = 0, deadline = 0;
   NetworkDiagnostics details;
   bool attemptedOpen = false;
+  void close() {
+    if (!client) return;
+    esp_http_client_cleanup(client);
+    client = nullptr;
+  }
   bool fail(NetworkStage stage, int sdkError = 0) {
     details.heapAtFailure = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     details.largestAtFailure = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -135,43 +144,51 @@ class Sha256 : public Digest {
   mbedtls_sha256_context context;
 };
 
-class UpdateFlash : public Flash {
+class OtaFlash : public Flash {
  public:
-  ~UpdateFlash() { abort(); }
-  uint32_t capacity() const override { return inactiveCapacity(); }
+  explicit OtaFlash(const esp_partition_t* partition) : partition(partition) {}
+  ~OtaFlash() { abort(); }
+  uint32_t capacity() const override { return partition ? partition->size : 0; }
   bool begin(uint32_t size) override {
-    if (Update.isRunning()) return fail(FlashStage::BUSY, 0);
-    Update.onProgress(nullptr);  // No callback inherited from a previous ArduinoOTA attempt in this worker.
-    owned = Update.begin(size, U_FLASH);
-    if (!owned) return fail(FlashStage::BEGIN, Update.getError());
+    if (Update.isRunning()) return fail(FlashStage::BUSY, ESP_ERR_INVALID_STATE);
+    if (size > capacity()) return fail(FlashStage::BEGIN, ESP_ERR_INVALID_SIZE);
+    // Erase sectors as they are written and avoid Arduino Update's 4 KiB heap buffer.
+    const auto error = esp_ota_begin(partition, OTA_WITH_SEQUENTIAL_WRITES, &handle);
+    if (error != ESP_OK) return fail(FlashStage::BEGIN, error);
+    owned = true;
     return true;
   }
   bool write(uint8_t* bytes, size_t count) override {
-    const size_t written = owned ? Update.write(bytes, count) : 0;
-    details.bytesAccepted += written;
-    if (written != count) return fail(FlashStage::WRITE, Update.getError());
+    const auto error = esp_ota_write(handle, bytes, count);
+    if (error != ESP_OK) return fail(FlashStage::WRITE, error);
+    details.bytesAccepted += count;
     return true;
   }
   bool finish() override {
-    if (!owned || !Update.end(false)) return fail(FlashStage::FINISH, Update.getError());
+    const auto validation = esp_ota_end(handle);
     owned = false;
+    if (validation != ESP_OK) return fail(FlashStage::FINISH, validation);
+    const auto activation = esp_ota_set_boot_partition(partition);
+    if (activation != ESP_OK) return fail(FlashStage::ACTIVATE, activation);
     return true;
   }
   void abort() override {
     if (owned) {
-      Update.abort();
+      esp_ota_abort(handle);
       owned = false;
     }
   }
   const FlashDiagnostics& diagnostics() const { return details; }
 
  private:
+  const esp_partition_t* partition;
+  esp_ota_handle_t handle = 0;
   bool owned = false;
   FlashDiagnostics details;
 
-  bool fail(FlashStage stage, uint8_t code) {
+  bool fail(FlashStage stage, esp_err_t code) {
     details.stage = stage;
-    details.updateError = code;
+    details.sdkError = code;
     details.heapAtFailure = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     details.largestAtFailure = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     return false;
@@ -219,7 +236,10 @@ bool Esp32Backend::install(const Candidate& candidate) {
 }
 bool Esp32Backend::poll(Result& result) { return results && xQueueReceive(results, &result, 0) == pdTRUE; }
 bool Esp32Backend::progress(Progress& progress) { return progressQueue && xQueueReceive(progressQueue, &progress, 0) == pdTRUE; }
-uint32_t Esp32Backend::capacity() const { return inactiveCapacity(); }
+uint32_t Esp32Backend::capacity() const {
+  const auto partition = inactivePartition();
+  return partition ? partition->size : 0;
+}
 
 void Esp32Backend::task(void* context) {
   auto& worker = *static_cast<Esp32Backend*>(context);
@@ -258,14 +278,14 @@ Result Esp32Backend::execute(const Job& job) {
     }
     return finish(count < 0 ? Error::NETWORK : parseManifest(json, hardware, result.candidate));
   } else {
-    if (job.candidate.size > capacity()) {
+    OtaFlash flash(inactivePartition());
+    if (job.candidate.size > flash.capacity()) {
       return finish(Error::CAPACITY);
     }
     if (!source.open(job.candidate.url, 180000)) {
       return finish(Error::NETWORK);
     }
     Sha256 digest;
-    UpdateFlash flash;
     QueueReporter reporter(progressQueue);
     const auto error = transfer(job.candidate, hardware, source, flash, digest, reporter);
     result.flash = flash.diagnostics();

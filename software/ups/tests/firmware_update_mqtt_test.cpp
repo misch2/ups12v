@@ -204,13 +204,13 @@ void explicitVersionAndSession() {
   f.service.tick(6, true, true, true);
   f.backend.result.error = Error::FLASH;
   f.backend.result.flash.stage = FlashStage::WRITE;
-  f.backend.result.flash.updateError = 1;
+  f.backend.result.flash.sdkError = 0x6001;
   f.backend.result.flash.bytesAccepted = 1024;
   f.backend.ready = true;
   f.service.tick(7, true, true, true);
   f.publish();
   auto failure = f.packet(false);
-  assert(failure["details"]["flash"]["stage"] == "write" && failure["details"]["flash"]["update_error"] == 1);
+  assert(failure["details"]["flash"]["stage"] == "write" && failure["details"]["flash"]["sdk_error"] == 0x6001);
   assert(failure["details"]["flash"]["bytes_accepted"] == 1024 && !f.service.rebootPending());
 }
 

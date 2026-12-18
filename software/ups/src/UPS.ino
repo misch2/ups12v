@@ -1847,8 +1847,8 @@ void serviceFirmwareUpdates() {
                  unsigned(network.heapAtFailure), unsigned(network.largestAtFailure));
     } else if (previous == FirmwareUpdate::State::FAILED && firmwareUpdates.error() == FirmwareUpdate::Error::FLASH) {
       const auto& flash = firmwareUpdates.flashDiagnostics();
-      logger.log(LOG_ERR, "Firmware flash: stage=%s update_error=%u bytes_accepted=%u heap=%u largest=%u.", FirmwareUpdate::flashStageName(flash.stage),
-                 unsigned(flash.updateError), unsigned(flash.bytesAccepted), unsigned(flash.heapAtFailure), unsigned(flash.largestAtFailure));
+      logger.log(LOG_ERR, "Firmware flash: stage=%s sdk_error=0x%x bytes_accepted=%u heap=%u largest=%u.", FirmwareUpdate::flashStageName(flash.stage),
+                 unsigned(flash.sdkError), unsigned(flash.bytesAccepted), unsigned(flash.heapAtFailure), unsigned(flash.largestAtFailure));
     }
   }
   static bool rebootScheduled = false;

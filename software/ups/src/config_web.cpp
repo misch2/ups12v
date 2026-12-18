@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <climits>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <utility>
@@ -390,25 +391,60 @@ Response Controller::page(Observation observation, Tab selected, int code, const
 Response Controller::firmwarePage(int code, const std::string& message) {
   Response response;
   response.code = code;
+  const bool starting = code == 202 || pendingAction == DeviceAction::INSTALL_FIRMWARE;
+  constexpr auto pageHead = "<!doctype html><html><head><meta charset=utf-8><title>UPS firmware</title>";
+  constexpr auto refresh = "<meta http-equiv=refresh content=\"1;url=/firmware\">";
+  constexpr auto navigation = "</head><body><h1>Firmware updates</h1><p><a href=/>Configuration</a> · <a href=/firmware>Refresh status</a></p>";
+  if (!starting && firmware && firmware->installing()) {
+    // Keep repeated GETs small and use a fallible allocation while the worker holds TLS RAM.
+    char page[640];
+    char download[180] = "<p>Connecting to the firmware server and checking the image header.</p>";
+    const auto& progress = firmware->downloadProgress();
+    if (progress.bytes && progress.total) {
+      const auto percent = uint64_t(progress.bytes) * 100 / progress.total;
+      std::snprintf(download, sizeof(download),
+                    "<p>Download <progress aria-label=\"Firmware download\" value=%u max=%u></progress> %u%% (%u/%u bytes)</p>",
+                    unsigned(progress.bytes), unsigned(progress.total), unsigned(percent), unsigned(progress.bytes), unsigned(progress.total));
+    }
+    const int size = std::snprintf(page, sizeof(page), "%s%s%s<p>Installed: <strong>%s</strong><br>Hardware: %s<br>Status: installing</p>%s</body></html>",
+                                   pageHead, refresh, navigation, firmware->installedVersion(), hardware.versionName(), download);
+    if (size < 0 || size_t(size) >= sizeof(page) || !response.bufferedBody.concat(page, size)) response.code = 503;
+    return response;
+  }
   auto& html = response.body;
-  html = "<!doctype html><html><head><meta charset=utf-8><title>UPS firmware</title>";
-  if (code == 202 || (firmware && (firmware->reserved() || firmware->checkPending() || firmware->state() == FirmwareUpdate::State::CHECKING ||
-                                   pendingAction == DeviceAction::INSTALL_FIRMWARE)))
+  const bool active = starting || (firmware && firmware->reserved());
+  html = pageHead;
+  if (active) {
+    html += refresh;
+  } else if (firmware && (firmware->checkPending() || firmware->state() == FirmwareUpdate::State::CHECKING)) {
     html += "<meta http-equiv=refresh content=\"3;url=/firmware\">";
-  html += "</head><body><h1>Firmware updates</h1><p><a href=/>Configuration</a> · <a href=/firmware>Refresh status</a></p>";
+  }
+  html += navigation;
   if (!message.empty()) html += "<p role=status>" + escape(message) + "</p>";
   if (!firmware || !firmwareControl) {
     html += "<p>Updater unavailable.</p></body></html>";
     return response;
   }
   html += "<p>Installed: <strong>" + escape(firmware->installedVersion()) + "</strong><br>Hardware: " + escape(hardware.versionName()) +
-          "<br>Status: " + FirmwareUpdate::stateName(firmware->state()) + "</p>";
-  if (pendingAction == DeviceAction::INSTALL_FIRMWARE) html += "<p>Installation request scheduled.</p>";
+          "<br>Status: " + (starting ? "starting installation" : FirmwareUpdate::stateName(firmware->state())) + "</p>";
+  if (active) {
+    if (firmware->state() == FirmwareUpdate::State::INSTALL_QUEUED) {
+      html += "<form method=post action=/firmware/cancel>" + hidden(token, settings.status().desiredRevision) +
+              "<button>Cancel queued installation</button></form>";
+    }
+    html += "</body></html>";
+    return response;
+  }
   if (firmware->error() != FirmwareUpdate::Error::NONE) html += std::string("<p>Update error: ") + FirmwareUpdate::errorName(firmware->error()) + "</p>";
   if (firmware->error() == FirmwareUpdate::Error::NETWORK) {
     const auto& network = firmware->networkDiagnostics();
     html += std::string("<p>Network stage: ") + FirmwareUpdate::networkStageName(network.stage) + "; HTTP " + std::to_string(network.httpStatus) +
-            "; SDK " + std::to_string(network.sdkError) + "; TLS " + std::to_string(network.tlsError) + "; verify " + std::to_string(network.verifyFlags) + "</p>";
+            "; redirects " + std::to_string(network.redirects) + "; SDK " + std::to_string(network.sdkError) + "; TLS " + std::to_string(network.tlsError) +
+            "; verify " + std::to_string(network.verifyFlags) + "</p>";
+  } else if (firmware->error() == FirmwareUpdate::Error::FLASH) {
+    const auto& flash = firmware->flashDiagnostics();
+    html += std::string("<p>Flash stage: ") + FirmwareUpdate::flashStageName(flash.stage) + "; SDK " + std::to_string(flash.sdkError) +
+            "; bytes accepted " + std::to_string(flash.bytesAccepted) + "</p>";
   }
   if (firmware->commandError() != FirmwareUpdate::Error::NONE)
     html += std::string("<p>Last request: ") + FirmwareUpdate::errorName(firmware->commandError()) + "</p>";
@@ -418,13 +454,8 @@ Response Controller::firmwarePage(int code, const std::string& message) {
             escape(offer.releaseUrl) + "\">Release notes</a></p>";
   } else
     html += "<p>No release has been verified yet.</p>";
-  if (firmware->reserved()) {
-    const auto& progress = firmware->downloadProgress();
-    const auto percent = progress.total ? uint64_t(progress.bytes) * 100 / progress.total : 0;
-    html += "<p>Progress: " + std::to_string(percent) + "% (" + std::to_string(progress.bytes) + "/" + std::to_string(progress.total) + " bytes)</p>";
-  }
-  const auto controls = hidden(token, settings.status().desiredRevision);
-  if (code != 202 && !firmware->reserved() && !actionPending()) {
+  if (!actionPending()) {
+    const auto controls = hidden(token, settings.status().desiredRevision);
     html += "<form method=post action=/firmware/check>" + controls + "<button>Check for updates</button></form>";
     if (firmware->available()) {
       html += "<p>Installing restarts the UPS controller. Saved settings are kept.</p><form method=post action=/firmware/install>" + controls +
@@ -432,8 +463,6 @@ Response Controller::firmwarePage(int code, const std::string& message) {
               "</button></form>";
     }
   }
-  if (firmware->state() == FirmwareUpdate::State::INSTALL_QUEUED)
-    html += "<form method=post action=/firmware/cancel>" + controls + "<button>Cancel queued installation</button></form>";
   html += "</body></html>";
   return response;
 }
@@ -462,8 +491,8 @@ Response Controller::handle(const Request& request, const std::string& hostname,
     if (request.path == "/firmware") return firmwarePage();
     if (request.path == "/firmware/status" && firmware) {
       Response response;
-      response.jsonBody = FirmwareUpdate::stateJson(*firmware);
-      if (response.jsonBody.length()) {
+      response.bufferedBody = FirmwareUpdate::stateJson(*firmware);
+      if (response.bufferedBody.length()) {
         response.contentType = "application/json";
       } else {
         response.code = 503;

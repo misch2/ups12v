@@ -105,6 +105,44 @@ struct HttpResponse {
 };
 std::vector<HttpResponse> responses;
 int opens = 0, clients = 0;
+struct OtaTransaction {
+  bool open = false, verified = false, selected = false;
+  esp_err_t beginError = ESP_OK, writeError = ESP_OK, endError = ESP_OK, selectError = ESP_OK;
+  size_t written = 0;
+  int aborts = 0;
+} ota;
+esp_err_t esp_ota_begin(const esp_partition_t* partition, size_t mode, esp_ota_handle_t* handle) {
+  assert(partition == &slot && partition->address != running.address && mode == OTA_WITH_SEQUENTIAL_WRITES);
+  assert(!ota.open && !Update.isRunning());
+  if (ota.beginError != ESP_OK) return ota.beginError;
+  *handle = 42;
+  ota.open = true;
+  return ESP_OK;
+}
+esp_err_t esp_ota_write(esp_ota_handle_t handle, const void* data, size_t size) {
+  assert(handle == 42 && ota.open && clients == 1);
+  if (!ota.written) assert(size >= 24 && static_cast<const uint8_t*>(data)[0] == 0xe9);
+  if (ota.writeError != ESP_OK) return ota.writeError;
+  ota.written += size;
+  return ESP_OK;
+}
+esp_err_t esp_ota_end(esp_ota_handle_t handle) {
+  assert(handle == 42 && ota.open && clients == 0 && ota.written == digested);
+  ota.open = false;
+  ota.verified = ota.endError == ESP_OK;
+  return ota.endError;
+}
+esp_err_t esp_ota_abort(esp_ota_handle_t handle) {
+  assert(handle == 42 && ota.open && !ota.selected);
+  ota.open = false;
+  ++ota.aborts;
+  return ESP_OK;
+}
+esp_err_t esp_ota_set_boot_partition(const esp_partition_t* partition) {
+  assert(partition == &slot && ota.verified && !ota.open && clients == 0);
+  ota.selected = ota.selectError == ESP_OK;
+  return ota.selectError;
+}
 int connectionDelay = 0;
 int openError = ESP_OK, tlsSdkError = 0, tlsError = 0, verifyFlags = 0, socketError = 0, readError = 0;
 int readTimeoutsAfterData = 0;
@@ -257,43 +295,48 @@ int main() {
   image[0] = char(0xe9);
   image[12] = 5;
   image[13] = 0;
-  for (int scenario = 0; scenario < 9; ++scenario) {
-    Update = UpdateClass{};
+  for (int scenario = 0; scenario < 10; ++scenario) {
+    ota = OtaTransaction{};
     wrongHash = scenario == 1;
     digested = 0;
-    Update.failWrite = scenario == 2;
-    Update.failEnd = scenario == 3;
+    ota.writeError = scenario == 2 ? 0x6001 : ESP_OK;
+    ota.endError = scenario == 3 ? 0x1503 : ESP_OK;
     Update.running = scenario == 7;
-    Update.failBegin = scenario == 8;
+    ota.beginError = scenario == 8 ? ESP_ERR_NO_MEM : ESP_OK;
+    ota.selectError = scenario == 9 ? 0x1502 : ESP_OK;
     responses = {HttpResponse(302, ""), HttpResponse(200, scenario == 4 ? image.substr(0, 1000) : image, scenario == 5 ? 2000 : scenario == 6 ? -1 : 2048)};
     responses.back().requestTarget = "/github-production-release-asset/file?sig=" + std::string(830, 'a');
-    assert(backend.install(candidate()) && !Update.selected);
+    assert(backend.install(candidate()) && !ota.selected);
     runTask();
-    assert(backend.poll(result) && result.kind == JobKind::INSTALL && clients == 0);
+    assert(backend.poll(result) && result.kind == JobKind::INSTALL && clients == 0 && !ota.open);
     if (scenario == 0 || scenario == 6) {
-      assert(result.error == Error::NONE && Update.selected && digested == image.size());
+      assert(result.error == Error::NONE && ota.selected && digested == image.size());
     } else {
-      assert(result.error != Error::NONE && !Update.selected);
+      assert(result.error != Error::NONE && !ota.selected);
     }
     if (scenario == 2) {
-      assert(result.error == Error::FLASH && result.flash.stage == FlashStage::WRITE && result.flash.updateError == 1);
+      assert(result.error == Error::FLASH && result.flash.stage == FlashStage::WRITE && result.flash.sdkError == ota.writeError);
       assert(result.flash.bytesAccepted == 0 && result.flash.heapAtFailure == 64000 && result.flash.largestAtFailure == 32000);
-      assert(Update.aborts == 1 && Update.getError() == 12);
+      assert(ota.aborts == 1);
     }
     if (scenario == 3) {
-      assert(result.error == Error::FLASH && result.flash.stage == FlashStage::FINISH && result.flash.updateError == 9);
-      assert(result.flash.bytesAccepted == image.size() && Update.aborts == 1);
+      assert(result.error == Error::FLASH && result.flash.stage == FlashStage::FINISH && result.flash.sdkError == ota.endError);
+      assert(result.flash.bytesAccepted == image.size() && ota.aborts == 0);
     }
     if (scenario == 7) {
-      assert(result.error == Error::FLASH && result.flash.stage == FlashStage::BUSY && Update.running && Update.aborts == 0);
+      assert(result.error == Error::FLASH && result.flash.stage == FlashStage::BUSY && Update.running && ota.aborts == 0);
     }
     if (scenario == 8) {
-      assert(result.error == Error::FLASH && result.flash.stage == FlashStage::BEGIN && result.flash.updateError == 0 && Update.aborts == 0);
+      assert(result.error == Error::FLASH && result.flash.stage == FlashStage::BEGIN && result.flash.sdkError == ESP_ERR_NO_MEM && ota.aborts == 0);
+    }
+    if (scenario == 9) {
+      assert(result.error == Error::FLASH && result.flash.stage == FlashStage::ACTIVATE && result.flash.sdkError == ota.selectError);
+      assert(ota.verified && !ota.selected && ota.aborts == 0);
     }
   }
   responses = {HttpResponse(200, image, image.size())};
   for (const bool resumes : {true, false}) {
-    Update = UpdateClass{};
+    ota = OtaTransaction{};
     readTimeoutsAfterData = resumes ? 2 : -1;
     const auto started = now;
     opens = 0;
@@ -301,23 +344,23 @@ int main() {
     runTask();
     assert(backend.poll(result) && opens == 1 && clients == 0);
     if (resumes) {
-      assert(result.error == Error::NONE && Update.selected && digested == image.size());
+      assert(result.error == Error::NONE && ota.selected && digested == image.size());
     } else {
       assert(result.error == Error::NETWORK && result.network.stage == NetworkStage::DEADLINE && now - started == 180000);
-      assert(!Update.selected && Update.aborts == 1);
+      assert(!ota.selected && ota.aborts == 1);
     }
   }
   readTimeoutsAfterData = 0;
   slot.size = 1000;
-  Update = UpdateClass{};
+  ota = OtaTransaction{};
   assert(backend.install(candidate()));
   runTask();
-  assert(backend.poll(result) && result.error == Error::CAPACITY && Update.writes == 0);
+  assert(backend.poll(result) && result.error == Error::CAPACITY && ota.written == 0);
   slot.size = 0x1e0000;
   slot.address = running.address;
   assert(backend.capacity() == 0 && backend.install(candidate()));
   runTask();
-  assert(backend.poll(result) && result.error == Error::CAPACITY && Update.writes == 0);
+  assert(backend.poll(result) && result.error == Error::CAPACITY && ota.written == 0);
   responses = {HttpResponse(0, "")};
   openError = 0x7002;
   tlsSdkError = 0x801a;
@@ -344,6 +387,6 @@ int main() {
   assert(backend.poll(result) && result.network.stage == NetworkStage::READ && result.network.httpStatus == 200);
   readError = 0;
   for (auto queue : queues) delete queue;
-  std::puts("ESP worker: queued execution, TLS roots/hostname checks, HTTPS redirects, 404/bounds, Update/SHA adapters, progress and failure cleanup passed");
+  std::puts("ESP worker: queued execution, TLS roots/hostname checks, HTTPS redirects, 404/bounds, native OTA/SHA adapters, progress and failure cleanup passed");
   std::puts("firmware_update_worker: behavioral checks passed (SDK/RTOS/crypto/flash substituted; no live HTTPS or flash)");
 }

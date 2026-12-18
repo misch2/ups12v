@@ -397,6 +397,7 @@ void requestsAndTransport() {
 
 struct UpdateBackend : FirmwareUpdate::Backend {
   FirmwareUpdate::Result result;
+  FirmwareUpdate::Progress pendingProgress;
   bool ready = false;
   int installs = 0;
   bool check() override { return true; }
@@ -410,7 +411,12 @@ struct UpdateBackend : FirmwareUpdate::Backend {
     output = result;
     return true;
   }
-  bool progress(FirmwareUpdate::Progress&) override { return false; }
+  bool progress(FirmwareUpdate::Progress& output) override {
+    if (!pendingProgress.total) return false;
+    output = pendingProgress;
+    pendingProgress = {};
+    return true;
+  }
   uint32_t capacity() const override { return 4096; }
   void offer(const char* version) {
     result = FirmwareUpdate::Result{};
@@ -473,8 +479,8 @@ void firmwareForms() {
   assert(submit(f, "/firmware/install", "&version=20261125.8%00extra").code == 400);
   auto accepted = submit(f, "/firmware/install", "&version=20261125.8");
   assert(accepted.code == 202 && accepted.action == ConfigWeb::DeviceAction::INSTALL_FIRMWARE && !accepted.restart);
-  assert(accepted.body.find("http-equiv=refresh") != std::string::npos);
-  assert(accepted.body.find("url=/firmware") != std::string::npos);
+  assert(accepted.body.find("http-equiv=refresh content=\"1;url=/firmware\"") != std::string::npos);
+  assert(accepted.body.find("starting installation") != std::string::npos && accepted.body.find("Install 20261125.8") == std::string::npos);
   assert(control.requests == 0 && !updates.reserved());
   assert(f.controller.takeAction(9000) == ConfigWeb::DeviceAction::NONE && control.requests == 0);
   f.controller.responseSent(accepted, 100);
@@ -498,6 +504,34 @@ void firmwareForms() {
   updates.tick(4, true, true, true);
   f.controller.takeAction(1300);
   assert(!updates.reserved() && updates.commandError() == Error::VERSION && backend.installs == 0);
+
+  accepted = submit(f, "/firmware/install", "&version=20261125.9");
+  assert(accepted.code == 202);
+  f.controller.responseSent(accepted, 1400);
+  f.controller.takeAction(1700);
+  updates.tick(1700, true, true, true);
+  auto connecting = f.get("/firmware");
+  const std::string connectingPage(connecting.bodyData(), connecting.bodySize());
+  assert(backend.installs == 1 && connectingPage.find("Connecting to the firmware server") != std::string::npos);
+  assert(connectingPage.find("0/0 bytes") == std::string::npos);
+  backend.pendingProgress.bytes = 1024;
+  backend.pendingProgress.total = 2048;
+  updates.tick(1701, true, true, true);
+  auto downloading = f.get("/firmware");
+  const std::string downloadPage(downloading.bodyData(), downloading.bodySize());
+  assert(downloadPage.find("<progress") != std::string::npos && downloadPage.find("50% (1024/2048 bytes)") != std::string::npos);
+  backend.result.kind = JobKind::INSTALL;
+  backend.result.error = Error::NETWORK;
+  backend.result.network.stage = NetworkStage::CONNECT;
+  backend.result.network.redirects = 1;
+  backend.ready = true;
+  updates.tick(120001, true, true, true);
+  updates.tick(120002, true, true, true);
+  auto failed = f.get("/firmware");
+  assert(failed.body.find("HTTPS/read failure") != std::string::npos && failed.body.find("redirects 1") != std::string::npos);
+  assert(failed.body.find("http-equiv=refresh") == std::string::npos);
+  updates.tick(180001, true, true, true);
+  assert(updates.state() == State::CHECKING);
   std::puts(
       "firmware web: read-only status, CSRF/origin/version/override gates, response-before-install, stale-offer rejection and queued cancellation passed");
 }
