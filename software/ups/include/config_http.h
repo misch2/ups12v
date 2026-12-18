@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Arduino.h>
+
 #include <cstdint>
 #include <string>
 
@@ -39,6 +41,10 @@ struct Response {
   bool attachment = false;
   DeviceAction action = DeviceAction::NONE;
   std::string actionValue;
+  String jsonBody;
+
+  const char* bodyData() const { return jsonBody.length() ? jsonBody.c_str() : body.data(); }
+  size_t bodySize() const { return jsonBody.length() ? jsonBody.length() : body.size(); }
 };
 
 std::string responseHeaders(const Response& response);

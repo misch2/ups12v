@@ -64,10 +64,11 @@ void LanServer::loop(const char* hostname, Observation observation, bool apReady
   }
   const bool writingHeaders = sent < headers.size();
   const size_t offset = writingHeaders ? sent : sent - headers.size();
-  const auto& data = writingHeaders ? headers : response.body;
-  const size_t length = std::min(size_t(1024), data.size() - offset);
+  const char* data = writingHeaders ? headers.data() : response.bodyData();
+  const size_t size = writingHeaders ? headers.size() : response.bodySize();
+  const size_t length = std::min(size_t(1024), size - offset);
   if (length) {
-    const int written = ::send(client.fd(), data.data() + offset, length, MSG_DONTWAIT);
+    const int written = ::send(client.fd(), data + offset, length, MSG_DONTWAIT);
     if (written < 0) {
       if (errno != EWOULDBLOCK && errno != EAGAIN) close();
       return;
@@ -75,7 +76,7 @@ void LanServer::loop(const char* hostname, Observation observation, bool apReady
     if (written == 0) { close(); return; }
     sent += static_cast<size_t>(written);
   }
-  if (sent == headers.size() + response.body.size()) {
+  if (sent == headers.size() + response.bodySize()) {
     controller.responseSent(response, now);
     close();
   }

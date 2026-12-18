@@ -462,8 +462,13 @@ Response Controller::handle(const Request& request, const std::string& hostname,
     if (request.path == "/firmware") return firmwarePage();
     if (request.path == "/firmware/status" && firmware) {
       Response response;
-      response.contentType = "application/json";
-      response.body = FirmwareUpdate::stateJson(*firmware);
+      response.jsonBody = FirmwareUpdate::stateJson(*firmware);
+      if (response.jsonBody.length()) {
+        response.contentType = "application/json";
+      } else {
+        response.code = 503;
+        response.contentType = "text/plain";
+      }
       return response;
     }
     if (const auto* tab = findTab(request.path)) return page(observation, tab->id);

@@ -54,12 +54,9 @@ void Mqtt::publish() {
     configured = true;
     advertisedVersion = installable ? service.offer().version : "";
   }
-  const auto state = stateJson(service);
-  String queuedState = state.c_str();
-  if (queuedState.length() != state.size()) {
-    return;
-  }
-  mqtt.publishStateIfNeeded(&entity, std::move(queuedState));
+  auto state = stateJson(service);
+  if (!state.length()) return;
+  mqtt.publishStateIfNeeded(&entity, std::move(state));
   last = current;
   haveSnapshot = true;
   lastSubmitted = millis();

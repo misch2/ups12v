@@ -172,6 +172,11 @@ void explicitVersionAndSession() {
   f.backend.currentProgress.total = 2048;
   f.backend.progressReady = true;
   f.service.tick(3, true, true, true);
+  String::failNextReserve();
+  f.mqtt.publish();
+  f.ha.serviceStates();
+  f.sender.complete(f.ha);
+  assert(f.service.installing() && f.packet(false)["update"]["in_progress"] == false);
   f.publish();
   auto state = f.packet(false);
   assert(state["update"]["in_progress"] == true && state["update"]["update_percentage"] == 50);

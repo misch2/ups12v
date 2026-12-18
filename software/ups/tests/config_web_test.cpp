@@ -452,7 +452,12 @@ void firmwareForms() {
   assert(page.code == 200 && page.body.find("Install 20261125.8") != std::string::npos);
   assert(page.body.find("<script>") == std::string::npos && page.body.find("&lt;script&gt;") != std::string::npos);
   noCredentials(page);
-  assert(f.get("/firmware/status").contentType == "application/json");
+  auto status = f.get("/firmware/status");
+  assert(status.contentType == "application/json");
+  JsonDocument statusJson;
+  assert(!deserializeJson(statusJson, status.bodyData(), status.bodySize()));
+  assert(statusJson["update"]["latest_version"] == "20261125.8");
+  assert(ConfigWeb::responseHeaders(status).find("Content-Length: " + std::to_string(status.bodySize()) + "\r\n") != std::string::npos);
   const auto settingsRecord = f.backend.record;
   assert(submit(f, "/firmware/check").code == 200 && updates.checkPending());
   assert(submit(f, "/firmware/install", "&version=20261125.9").code == 409 && control.requests == 0);
@@ -479,6 +484,9 @@ void firmwareForms() {
   assert(backend.installs == 0 && f.backend.record == settingsRecord);
   f.controller.setWritesLocked(true);
   assert(submit(f, "/save").code == 423 && submit(f, "/restart").code == 423);
+  String::failNextReserve();
+  auto unavailable = f.get("/firmware/status");
+  assert(unavailable.code == 503 && unavailable.bodySize() == 0 && updates.reserved());
   assert(f.get("/firmware").code == 200 && f.get("/firmware/status").code == 200);
   assert(submit(f, "/firmware/cancel").code == 200 && !updates.reserved());
   f.controller.setWritesLocked(false);

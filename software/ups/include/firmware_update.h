@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Arduino.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -112,7 +114,8 @@ class Control {
   virtual Error cancel() = 0;
 };
 
-std::string stateJson(const Service& service);
+// An empty result means the complete status could not be serialized.
+String stateJson(const Service& service);
 
 class Source {
  public:

@@ -24,6 +24,21 @@ class String : public std::string {
   size_t write(uint8_t value) { push_back(static_cast<char>(value)); return 1; }
   size_t write(const uint8_t* value, size_t length) { append(reinterpret_cast<const char*>(value), length); return length; }
   bool concat(const char* value, unsigned length) { append(value, length); return true; }
+  bool reserve(unsigned int length) {
+    if (reserveFailure()) {
+      reserveFailure() = false;
+      return false;
+    }
+    std::string::reserve(length);
+    return true;
+  }
+  static void failNextReserve() { reserveFailure() = true; }
+
+ private:
+  static bool& reserveFailure() {
+    static bool fail = false;
+    return fail;
+  }
 };
 
 using byte = uint8_t;

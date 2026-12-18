@@ -86,7 +86,7 @@ void RequestParser::headers() {
 
 std::string responseHeaders(const Response& response) {
   return "HTTP/1.1 " + std::to_string(response.code) + " " + (response.code < 400 ? "OK" : "Request rejected") +
-         "\r\nContent-Type: " + response.contentType + "\r\nContent-Length: " + std::to_string(response.body.size()) +
+         "\r\nContent-Type: " + response.contentType + "\r\nContent-Length: " + std::to_string(response.bodySize()) +
          "\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\n"
          "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n" +
          (response.attachment ? "Content-Disposition: attachment; filename=ups-settings.json\r\n" : "") + "\r\n";

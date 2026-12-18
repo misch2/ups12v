@@ -20,6 +20,15 @@ bool field(JsonObjectConst object, const char* key, char (&output)[N]) {
   return !value.isNull() && std::strlen(value.c_str()) == value.size() && copy(value.c_str(), output);
 }
 bool validHash(const char* value) { return std::strlen(value) == 64 && std::strspn(value, "0123456789abcdef") == 64; }
+
+struct StateJsonWriter {
+  String& output;
+
+  size_t write(uint8_t byte) { return write(&byte, 1); }
+  size_t write(const uint8_t* bytes, size_t count) {
+    return output.concat(reinterpret_cast<const char*>(bytes), count) ? count : 0;
+  }
+};
 }  // namespace
 
 const char* variantName(const Hardware::Profile& hardware) {
@@ -108,7 +117,7 @@ Error Service::requestInstall(const char* version) {
   return Error::NONE;
 }
 
-std::string stateJson(const Service& service) {
+String stateJson(const Service& service) {
   JsonDocument document;
   auto update = document["update"].to<JsonObject>();
   update["installed_version"] = service.installedVersion();
@@ -148,8 +157,13 @@ std::string stateJson(const Service& service) {
   diagnostics["heap_at_failure"] = network.heapAtFailure;
   diagnostics["largest_block_at_failure"] = network.largestAtFailure;
   if (service.hasOffer()) details["feed_version"] = service.offer().version;
-  std::string output;
-  serializeJson(document, output);
+  if (document.overflowed()) return {};
+  // HTTPS runs concurrently. Reserve once through Arduino String's fallible API.
+  const auto length = measureJson(document);
+  String output;
+  if (!output.reserve(length)) return {};
+  StateJsonWriter writer{output};
+  if (serializeJson(document, writer) != length || output.length() != length) return {};
   return output;
 }
 bool Service::cancelQueuedInstall() {
