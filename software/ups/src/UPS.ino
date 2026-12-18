@@ -8,6 +8,7 @@
 #include <Wire.h>
 #include <arduino-timer.h>
 #include <driver/gpio.h>
+#include <esp_core_dump.h>
 
 #include <array>
 #include <cmath>
@@ -1260,6 +1261,7 @@ void setupSyslog(IPAddress address) {
                       config.network.syslog.myAppname.c_str(), LOG_DAEMON);
   logger.setSyslog(syslog);
   logFirmwareIdentity();
+  logRestartReport();
 }
 
 void setupMQTT() {
@@ -1516,7 +1518,7 @@ void setupCommunication() {
   // OTA waits for an IP; DNS and MQTT handshakes run through the connection worker.
 }
 
-String resetReasonToString(esp_reset_reason_t reason) {
+const char* resetReasonToString(esp_reset_reason_t reason) {
   switch (reason) {
     case ESP_RST_UNKNOWN:
       return "Unknown";
@@ -1546,8 +1548,52 @@ String resetReasonToString(esp_reset_reason_t reason) {
 }
 
 void logResetReason() {
-  esp_reset_reason_t resetReason = esp_reset_reason();
-  logger.log(LOG_INFO, "ESP32 reset reason: %s", resetReasonToString(resetReason).c_str());
+  logger.log(LOG_INFO, "ESP32 reset reason: %s", resetReasonToString(esp_reset_reason()));
+}
+
+void logRestartReport() {
+  static bool reported = false;
+  if (reported) {
+    return;
+  }
+  reported = true;
+  logResetReason();
+
+#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH && CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF
+  // The dump can survive subsequent reboots and application OTA uploads.
+  const auto integrity = esp_core_dump_image_check();
+  if (integrity == ESP_ERR_NOT_FOUND || integrity == ESP_ERR_INVALID_SIZE) {
+    return;
+  }
+  if (integrity != ESP_OK) {
+    logger.log(LOG_WARNING, "Stored core dump integrity check failed: %s", esp_err_to_name(integrity));
+    return;
+  }
+
+  esp_core_dump_summary_t dump{};
+  const auto result = esp_core_dump_get_summary(&dump);
+  if (result != ESP_OK) {
+    logger.log(LOG_WARNING, "Stored core dump summary unavailable: %s", esp_err_to_name(result));
+    return;
+  }
+
+  logger.log(LOG_WARNING, "Stored core dump: task=%.*s pc=0x%08lx elf_sha=%.*s", static_cast<int>(sizeof(dump.exc_task)), dump.exc_task,
+             static_cast<unsigned long>(dump.exc_pc), static_cast<int>(sizeof(dump.app_elf_sha256) - 1),
+             reinterpret_cast<const char*>(dump.app_elf_sha256));
+#if CONFIG_IDF_TARGET_ARCH_XTENSA
+  const auto& trace = dump.exc_bt_info;
+  constexpr size_t addressWidth = sizeof(uint32_t) * 2 + 3;  // Space, 0x and eight hex digits.
+  constexpr size_t capacity = sizeof(trace.bt) / sizeof(trace.bt[0]);
+  char addresses[capacity * addressWidth + 1] = {};
+  for (size_t i = 0; i < trace.depth && i < capacity; ++i) {
+    std::snprintf(addresses + i * addressWidth, addressWidth + 1, " 0x%08lx", static_cast<unsigned long>(trace.bt[i]));
+  }
+  logger.log(LOG_WARNING, "Stored core dump backtrace (corrupted=%d):%s", trace.corrupted, addresses);
+#elif CONFIG_IDF_TARGET_ARCH_RISCV
+  logger.log(LOG_WARNING, "Stored core dump registers: mcause=0x%08lx ra=0x%08lx", static_cast<unsigned long>(dump.ex_info.mcause),
+             static_cast<unsigned long>(dump.ex_info.ra));
+#endif
+#endif
 }
 
 class FirmwareSettingsApplication : public Settings::Application {
