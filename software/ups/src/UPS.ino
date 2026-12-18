@@ -21,13 +21,13 @@
 #include "config.h"
 #include "config_web_server.h"
 #include "device_connection_state.h"
-#include "device_mqtt_worker.h"
 #include "firmware_update_esp32.h"
 #include "firmware_update_mqtt.h"
 #include "homeassistant_mqtt.h"
 #include "input_detection.h"
 #include "led_blinker.h"
 #include "logger.h"
+#include "mqtt_worker.h"
 #include "recovery_commands.h"
 #include "recovery_esp32.h"
 #include "settings_apply.h"
@@ -56,10 +56,9 @@ constexpr double ZERO_DEGC_IN_KELVINS = 273.15;
 
 Logger logger(nullptr, &Serial);  // create a logger instance with Serial as the output stream
 WiFiUDP udpClient;
-WiFiClient wifiClient;
-PubSubClient mqttClient(wifiClient);
+MqttWorker mqttWorker;
 BQ25798 bq25798 = BQ25798();
-HomeAssistant::MQTT haClient(mqttClient, logger);  // Identity is assigned only after saved settings load.
+HomeAssistant::MQTT haClient(mqttWorker, logger);  // Identity is assigned only after saved settings load.
 DeviceIdentity sessionIdentity;
 char recoveryHostname[32] = {};
 bool settingsReady = false;
@@ -92,8 +91,9 @@ bool deviceAvailabilityDirty = true;
 bool otaReady = false;
 bool networkWorkerReady = false;
 DeviceNetwork::WifiRetry wifiRetry(WIFI_RECONNECT_INTERVAL_MILLIS);
-DeviceNetwork::ConnectionState connectionState(60000);
-DeviceNetwork::ConnectionWorker connectionWorker(mqttClient, wifiClient);
+DeviceNetwork::ConnectionState connectionState(MQTT_RECONNECT_INTERVAL_MILLIS);
+uint32_t mqttSession = 0;
+int discoveryIndex = -1;
 Syslog* syslog = nullptr;
 LEDBlinker ledBlinker(hardware.pins.LED, 3 * ONE_SECOND_IN_MILLIS, hardware.pins.LED_ACTIVE_HIGH);
 Timer<10> timers;
@@ -1093,16 +1093,13 @@ void rearmBackupMode() {
   logger.log(LOG_INFO, "Backup mode re-armed.");
 }
 
-void MQTTcallback(char* topic, byte* payload, unsigned int length) {
-  String topicString = String(topic);
-
-  String payloadString = "";
-  for (int i = 0; i < length; i++) {
-    payloadString += (char)payload[i];
-  }
-
+void handleMqttCommand(const MqttWorker::Command& command) {
+  const auto& topicString = command.topic;
+  const auto& payloadString = command.payload;
   logger.log(LOG_INFO, "Message arrived on topic %s, payload %s", topicString.c_str(), payloadString.c_str());
-  if (firmwareMqtt.handleCommand(topic, payload, length)) return;
+  if (firmwareMqtt.handleCommand(topicString.c_str(), reinterpret_cast<const uint8_t*>(payloadString.c_str()), payloadString.length())) {
+    return;
+  }
   if (firmwareUpdates.installing() || firmwareUpdates.rebootPending()) {
     logger.log(LOG_WARNING, "Ignoring charger/reset command during firmware installation.");
     return;
@@ -1190,9 +1187,10 @@ bool reconnectWiFiIfNeeded() {
 
   if (change == DeviceNetwork::WifiChange::LOST) {
     haClient.setTransportAvailable(false);
+    mqttSession = 0;
+    mqttWorker.cancel();
     if (!connectionState.workerOwnsClient()) {
       connectionState.disconnected();
-      wifiClient.stop();
     }
     if (otaReady) {
       ArduinoOTA.end();
@@ -1271,16 +1269,12 @@ void setupMQTT() {
     logger.log(LOG_WARNING, "MQTT settings are incomplete or invalid. Check the broker settings in LAN configuration.");
     return;
   }
-  if (!mqttClient.setBufferSize(2048)) {
-    logger.log(LOG_ERR, "Cannot allocate MQTT buffer; publishing remains disabled.");
-    return;
-  }
-  mqttClient.setKeepAlive(60);     // set the keep-alive interval to 60 seconds
-  mqttClient.setSocketTimeout(5);  // Limit waiting for an MQTT response.
-  mqttClient.setCallback(MQTTcallback);
-
-  networkWorkerReady =
-      connectionWorker.begin(broker, sessionIdentity.value(), haClient.getAvailabilityTopic().c_str(), config.network.syslog.serverHostname.c_str());
+  networkWorkerReady = mqttWorker.begin(broker, sessionIdentity.value(), haClient.getAvailabilityTopic(), config.network.syslog.serverHostname,
+                                         {firmwareMqtt.commandTopic(), haClient.getCommandTopic(&haConfigResetButton),
+                                          haClient.getCommandTopic(&haConfigReconfigureButton), haClient.getCommandTopic(&haConfigChargeInhibit),
+                                          hardware.powerPath() == Hardware::PowerPath::VSYS_UNINTERRUPTED
+                                              ? haClient.getCommandTopic(&haConfigBatterySupply)
+                                              : String()});
   if (!networkWorkerReady) logger.log(LOG_ERR, "Cannot start connection worker; power service remains active.");
 }
 
@@ -1301,149 +1295,157 @@ void publishHAConfigurations() {
     entity->refreshInterval = 60 * ONE_SECOND_IN_MILLIS;
   }
   haConfigBatteryPercent.suggestedDisplayPrecision = 0;
-  haClient.publishConfiguration(&haConfigUptime);
-  haClient.publishConfiguration(&haConfigBatteryType);
-  haClient.publishConfiguration(&haConfigBatteryCapacity);
-  haClient.publishConfiguration(&haConfigBatteryAlmostDepletedVoltage);
-  haClient.publishConfiguration(&haConfigBatteryApprox80Voltage);
-  haClient.publishConfiguration(&haConfigBatteryAlmostDepleted);
-  haClient.publishConfiguration(&haConfigBatteryCellCount);
-  haClient.publishConfiguration(&haConfigChargeProfile);
-  haClient.publishConfiguration(&haConfigChargeVoltage);
-  haClient.publishConfiguration(&haConfigBatteryTemperature);
-  haClient.publishConfiguration(&haConfigBatteryPercent);
-  haClient.publishConfiguration(&haConfigPBAT);
-  haClient.publishConfiguration(&haConfigPBUS);
-  haClient.publishConfiguration(&haConfigResetButton);
-  haClient.publishConfiguration(&haConfigReconfigureButton);
-  haClient.publishConfiguration(&haConfigChargeInhibit);
-  if (hardware.powerPath() == Hardware::PowerPath::VSYS_UNINTERRUPTED) {
-    haClient.publishConfiguration(&haConfigBatterySupply);
-  } else {
-    haClient.removeConfiguration("switch", "force_battery_supply");
-  }
+  discoveryIndex = 0;
+}
 
-  for (int i = 0; i < BQ25798::SETTINGS_COUNT; i++) {
-    const auto& setting = bq25798.getSetting(i);
-    const auto& info = bq25798.getHomeAssistantInfo(i);
-    // Missing component metadata keeps the existing type-based discovery domain.
-    const char* component = info.component == nullptr ? "" : info.component;
-    const char* entityCategory = info.entity_category == nullptr ? "" : info.entity_category;
-    const char* deviceClass = info.device_class == nullptr ? "" : info.device_class;
-    const char* stateClass = info.state_class == nullptr ? "" : info.state_class;
-    const char* icon = info.icon == nullptr ? "" : info.icon;
-    const auto policy = Telemetry::registerPolicy(setting.name);
-    if (policy == Telemetry::Policy::Disabled) {
-      // Delete retained discovery from older firmware so excluded entities disappear from HA.
-      if (setting.type == BQ25798::settings_type_t::BOOL) {
-        haClient.removeConfiguration(component[0] == '\0' ? "binary_sensor" : component, setting.name);
-      } else {
-        haClient.removeConfiguration("sensor", setting.name);
-        if (setting.type == BQ25798::settings_type_t::ENUM) {
-          haClient.removeConfiguration(component[0] == '\0' ? "sensor" : component, String(setting.name) + "_enum");
-          haClient.removeConfiguration("text", setting.name);
-          if (setting.range_low == 0 && setting.range_high == 1) haClient.removeConfiguration("binary_sensor", setting.name);
-        }
-      }
-      continue;
-    }
-    // Reuse entity configurations when republishing discovery after an MQTT reconnect.
+bool publishRegisterConfigurations(int i) {
+  const auto& setting = bq25798.getSetting(i);
+  const auto& info = bq25798.getHomeAssistantInfo(i);
+  // Missing component metadata keeps the existing type-based discovery domain.
+  const char* component = info.component == nullptr ? "" : info.component;
+  const char* entityCategory = info.entity_category == nullptr ? "" : info.entity_category;
+  const char* deviceClass = info.device_class == nullptr ? "" : info.device_class;
+  const char* stateClass = info.state_class == nullptr ? "" : info.state_class;
+  const char* icon = info.icon == nullptr ? "" : info.icon;
+  const auto policy = Telemetry::registerPolicy(setting.name);
+  if (policy == Telemetry::Policy::Disabled) {
+    // Delete retained discovery from older firmware so excluded entities disappear from HA.
     if (setting.type == BQ25798::settings_type_t::BOOL) {
-      if (haConfig[i].configBinarySensor == nullptr) {
-        haConfig[i].configBinarySensor = new HomeAssistant::EntityConfig{HomeAssistant::EntityBaseConfig{
-            .component = component[0] == '\0' ? "binary_sensor" : component,
-            .config_key = setting.name,
-            .state_key = setting.name,
-            .entity_category = entityCategory,
-            // Legacy library classes status/control are not HA binary sensor classes.
-            .device_class = std::strcmp(deviceClass, "status") == 0 || std::strcmp(deviceClass, "control") == 0 ? "" : deviceClass,
-            .state_class = "",
-            .unit_of_measurement = "",
-            .name = setting.name,
-            .icon = icon,
-        }};
-      }
-    } else if (setting.type == BQ25798::settings_type_t::ENUM) {
-      if (haConfig[i].configEnum == nullptr) {
-        haConfig[i].configEnum = new HomeAssistant::EntityConfig{HomeAssistant::EntityBaseConfig{
-            .component = component[0] == '\0' ? "sensor" : component,
-            .config_key = String(setting.name) + "_enum",
-            .state_key = String(setting.name) + "_enum",
-            .entity_category = entityCategory,
-            .device_class = "enum",
-            .state_class = "",
-            .unit_of_measurement = "",
-            .name = setting.name,
-            .icon = icon,
-        }};
-        for (const char* option : setting.strings_vector) {
-          // Reserved encodings may share a label; HA needs the allowed states only once.
-          bool exists = false;
-          for (const char* existing : haConfig[i].configEnum->options) {
-            if (std::strcmp(existing ? existing : "", option ? option : "") == 0) {
-              exists = true;
-              break;
-            }
-          }
-          if (!exists) {
-            haConfig[i].configEnum->options.push_back(option);
-          }
-        }
-      }
-      // Clear retained discovery for the former text entity before adding its replacement.
-      if (!haClient.removeConfiguration("text", setting.name)) {
-        continue;
-      }
-      if (haConfig[i].configSensor == nullptr) {
-        haConfig[i].configSensor = new HomeAssistant::EntityConfig{HomeAssistant::EntityBaseConfig{
-            .component = "sensor",
-            .config_key = setting.name,
-            .state_key = String(setting.name) + "_numeric",
-            .entity_category = entityCategory,
-            // Metadata describes the enum labels, not the raw numeric encoding.
-            .device_class = "",
-            .state_class = stateClass,
-            .unit_of_measurement = fix_unit(setting.unit),
-            .name = setting.name,
-            .icon = icon,
-        }};
-      }
-      if (setting.range_low == 0 && setting.range_high == 1 && haConfig[i].configBinarySensor == nullptr) {
-        // If the enum is a boolean, create a binary sensor too
-        haConfig[i].configBinarySensor = new HomeAssistant::EntityConfig{HomeAssistant::EntityBaseConfig{
-            .component = "binary_sensor",
-            .config_key = setting.name,
-            .state_key = String(setting.name) + "_bool",
-            .entity_category = entityCategory,
-            // Enum device classes may be invalid for this auxiliary binary sensor.
-            .device_class = "",
-            .state_class = "",
-            .unit_of_measurement = "",
-            .name = setting.name,
-            .icon = icon,
-        }};
-      }
-    } else if (haConfig[i].configSensor == nullptr) {
-      haConfig[i].configSensor = new HomeAssistant::EntityConfig{HomeAssistant::EntityBaseConfig{
-          .component = component[0] == '\0' ? "sensor" : component,
+      return haClient.removeConfiguration(component[0] == '\0' ? "binary_sensor" : component, setting.name);
+    }
+    if (!haClient.removeConfiguration("sensor", setting.name)) {
+      return false;
+    }
+    return setting.type != BQ25798::settings_type_t::ENUM ||
+           (haClient.removeConfiguration(component[0] == '\0' ? "sensor" : component, String(setting.name) + "_enum") &&
+            haClient.removeConfiguration("text", setting.name) &&
+            (setting.range_low != 0 || setting.range_high != 1 || haClient.removeConfiguration("binary_sensor", setting.name)));
+  }
+  // Reuse entity configurations when republishing discovery after an MQTT reconnect.
+  if (setting.type == BQ25798::settings_type_t::BOOL) {
+    if (haConfig[i].configBinarySensor == nullptr) {
+      haConfig[i].configBinarySensor = new HomeAssistant::EntityConfig{HomeAssistant::EntityBaseConfig{
+          .component = component[0] == '\0' ? "binary_sensor" : component,
           .config_key = setting.name,
           .state_key = setting.name,
           .entity_category = entityCategory,
-          .device_class = deviceClass,
+          // Legacy library classes status/control are not HA binary sensor classes.
+          .device_class = std::strcmp(deviceClass, "status") == 0 || std::strcmp(deviceClass, "control") == 0 ? "" : deviceClass,
+          .state_class = "",
+          .unit_of_measurement = "",
+          .name = setting.name,
+          .icon = icon,
+      }};
+    }
+  } else if (setting.type == BQ25798::settings_type_t::ENUM) {
+    if (haConfig[i].configEnum == nullptr) {
+      haConfig[i].configEnum = new HomeAssistant::EntityConfig{HomeAssistant::EntityBaseConfig{
+          .component = component[0] == '\0' ? "sensor" : component,
+          .config_key = String(setting.name) + "_enum",
+          .state_key = String(setting.name) + "_enum",
+          .entity_category = entityCategory,
+          .device_class = "enum",
+          .state_class = "",
+          .unit_of_measurement = "",
+          .name = setting.name,
+          .icon = icon,
+      }};
+      for (const char* option : setting.strings_vector) {
+        // Reserved encodings may share a label; HA needs the allowed states only once.
+        bool exists = false;
+        for (const char* existing : haConfig[i].configEnum->options) {
+          if (std::strcmp(existing ? existing : "", option ? option : "") == 0) {
+            exists = true;
+            break;
+          }
+        }
+        if (!exists) {
+          haConfig[i].configEnum->options.push_back(option);
+        }
+      }
+    }
+    // Clear retained discovery for the former text entity before adding its replacement.
+    if (!haClient.removeConfiguration("text", setting.name)) {
+      return false;
+    }
+    if (haConfig[i].configSensor == nullptr) {
+      haConfig[i].configSensor = new HomeAssistant::EntityConfig{HomeAssistant::EntityBaseConfig{
+          .component = "sensor",
+          .config_key = setting.name,
+          .state_key = String(setting.name) + "_numeric",
+          .entity_category = entityCategory,
+          // Metadata describes the enum labels, not the raw numeric encoding.
+          .device_class = "",
           .state_class = stateClass,
           .unit_of_measurement = fix_unit(setting.unit),
           .name = setting.name,
           .icon = icon,
       }};
     }
-    for (auto* entity : {haConfig[i].configBinarySensor, haConfig[i].configSensor, haConfig[i].configEnum}) {
-      if (entity != nullptr) {
-        entity->refreshInterval = policy == Telemetry::Policy::Periodic ? 60 * ONE_SECOND_IN_MILLIS : 0;
-        haClient.publishConfiguration(entity);
+    if (setting.range_low == 0 && setting.range_high == 1 && haConfig[i].configBinarySensor == nullptr) {
+      // If the enum is a boolean, create a binary sensor too
+      haConfig[i].configBinarySensor = new HomeAssistant::EntityConfig{HomeAssistant::EntityBaseConfig{
+          .component = "binary_sensor",
+          .config_key = setting.name,
+          .state_key = String(setting.name) + "_bool",
+          .entity_category = entityCategory,
+          // Enum device classes may be invalid for this auxiliary binary sensor.
+          .device_class = "",
+          .state_class = "",
+          .unit_of_measurement = "",
+          .name = setting.name,
+          .icon = icon,
+      }};
+    }
+  } else if (haConfig[i].configSensor == nullptr) {
+    haConfig[i].configSensor = new HomeAssistant::EntityConfig{HomeAssistant::EntityBaseConfig{
+        .component = component[0] == '\0' ? "sensor" : component,
+        .config_key = setting.name,
+        .state_key = setting.name,
+        .entity_category = entityCategory,
+        .device_class = deviceClass,
+        .state_class = stateClass,
+        .unit_of_measurement = fix_unit(setting.unit),
+        .name = setting.name,
+        .icon = icon,
+    }};
+  }
+  for (auto* entity : {haConfig[i].configBinarySensor, haConfig[i].configSensor, haConfig[i].configEnum}) {
+    if (entity != nullptr) {
+      entity->refreshInterval = policy == Telemetry::Policy::Periodic ? 60 * ONE_SECOND_IN_MILLIS : 0;
+      if (!haClient.publishConfiguration(entity)) {
+        return false;
       }
     }
-  };
-  logger.log(LOG_INFO, "Home Assistant configurations published successfully.");
+  }
+  return true;
+}
+
+void serviceHADiscovery() {
+  if (discoveryIndex < 0 || !haClient.readyToPublish()) {
+    return;
+  }
+  static const std::array entities{&haConfigUptime, &haConfigBatteryType, &haConfigBatteryCapacity, &haConfigBatteryAlmostDepletedVoltage,
+                                   &haConfigBatteryApprox80Voltage, &haConfigBatteryAlmostDepleted, &haConfigBatteryCellCount,
+                                   &haConfigChargeProfile, &haConfigChargeVoltage, &haConfigBatteryTemperature, &haConfigBatteryPercent,
+                                   &haConfigPBAT, &haConfigPBUS, &haConfigResetButton, &haConfigReconfigureButton, &haConfigChargeInhibit};
+  constexpr int manualCount = entities.size();
+  bool queued;
+  if (discoveryIndex < manualCount) {
+    queued = mqttWorker.canPublish() && haClient.publishConfiguration(entities[discoveryIndex]);
+  } else if (discoveryIndex == manualCount) {
+    queued = mqttWorker.canPublish() && (hardware.powerPath() == Hardware::PowerPath::VSYS_UNINTERRUPTED
+                                             ? haClient.publishConfiguration(&haConfigBatterySupply)
+                                             : haClient.removeConfiguration("switch", "force_battery_supply"));
+  } else {
+    // One register can produce up to four retained publications. Reserve room for the whole step.
+    queued = mqttWorker.canPublish(4) && publishRegisterConfigurations(discoveryIndex - manualCount - 1);
+  }
+  if (!queued || ++discoveryIndex < manualCount + 1 + BQ25798::SETTINGS_COUNT) {
+    return;
+  }
+  discoveryIndex = -1;
+  logger.log(LOG_INFO, "Home Assistant configurations queued.");
   haClient.publishStateIfNeeded(&haConfigBatteryType, config.battery.cell.name);
   haClient.publishStateIfNeeded(&haConfigBatteryCapacity, config.battery.pack.capacity_mAh > 0 ? String(config.battery.pack.capacity_mAh) : "unknown");
   const int depletedCell_mV = config.battery.cell.approx20PercentCapacityUnderMaxLoad_mV;
@@ -1459,56 +1461,55 @@ void publishHAConfigurations() {
 
 void reconnectMQTTIfNeeded(bool force) {
   static bool retryRequested = false;
-  retryRequested = retryRequested || force;
-  if (!settingsReady || !networkWorkerReady) return;
+  retryRequested |= force;
+  if (!settingsReady || !networkWorkerReady) {
+    return;
+  }
   if (connectionState.workerOwnsClient()) {
-    DeviceNetwork::ConnectResult result;
-    if (!connectionWorker.poll(result)) return;
-    const bool connected = result.connected && isWiFiReady();
+    MqttWorker::ConnectionResult result;
+    if (!mqttWorker.poll(result)) {
+      return;
+    }
+    const bool connected = result.session && result.session == mqttWorker.session() && isWiFiReady();
     connectionState.completed(millis(), connected);
-    haClient.setTransportAvailable(connected);
-    if (isWiFiReady() && result.syslogIP) setupSyslog(IPAddress(result.syslogIP));
+    if (isWiFiReady() && result.details.syslogIP) {
+      setupSyslog(IPAddress(result.details.syslogIP));
+    }
     if (!connected) {
-      wifiClient.stop();
-      logger.log(LOG_WARNING, "MQTT attempt failed: DNS=%d, state=%d, elapsed=%lu ms.", result.brokerResolved, result.mqttState,
-                 static_cast<unsigned long>(result.elapsed));
+      mqttWorker.cancel();
+      logger.log(LOG_WARNING, "MQTT attempt failed: DNS=%d, state=%d, elapsed=%lu ms.", result.details.brokerResolved, result.details.mqttState,
+                 static_cast<unsigned long>(result.details.elapsed));
       return;
     }
     retryRequested = false;
+    mqttSession = result.session;
+    mqttWorker.acceptSession(mqttSession);
+    haClient.setTransportAvailable(true);
     chargerAvailabilityDirty = true;
     deviceAvailabilityDirty = true;
     char updateNonce[33];
-    for (int i = 0; i < 4; ++i) std::snprintf(updateNonce + 8 * i, 9, "%08lx", static_cast<unsigned long>(esp_random()));
-    const bool firmwareSubscribed = mqttClient.subscribe(firmwareMqtt.commandTopic().c_str());
-    firmwareMqtt.connected(firmwareSubscribed ? updateNonce : nullptr);
-    const bool resetSubscribed = mqttClient.subscribe(haClient.getCommandTopic(&haConfigResetButton).c_str());
-    const bool reconfigureSubscribed = mqttClient.subscribe(haClient.getCommandTopic(&haConfigReconfigureButton).c_str());
-    const bool inhibitSubscribed = mqttClient.subscribe(haClient.getCommandTopic(&haConfigChargeInhibit).c_str());
-    const bool batterySubscribed = hardware.powerPath() != Hardware::PowerPath::VSYS_UNINTERRUPTED ||
-                                   mqttClient.subscribe(haClient.getCommandTopic(&haConfigBatterySupply).c_str());
-    if (!resetSubscribed || !reconfigureSubscribed || !inhibitSubscribed || !batterySubscribed || !firmwareSubscribed) {
-      logger.log(LOG_ERR, "MQTT command subscription failed: reset=%d, reconfigure=%d, inhibit=%d, battery=%d, firmware=%d.", resetSubscribed,
-                 reconfigureSubscribed, inhibitSubscribed, batterySubscribed, firmwareSubscribed);
+    for (int i = 0; i < 4; ++i) {
+      std::snprintf(updateNonce + 8 * i, 9, "%08lx", static_cast<unsigned long>(esp_random()));
     }
+    firmwareMqtt.connected(updateNonce);
     logger.log(LOG_INFO, "MQTT connected as %s.", sessionIdentity.value());
     publishHAConfigurations();
     return;
   }
-  if (connectionState.mainOwnsConnectedClient()) {
-    if (isWiFiReady() && mqttClient.connected()) return;
+  if (mqttSession) {
+    if (isWiFiReady() && mqttSession == mqttWorker.session()) {
+      return;
+    }
+    mqttSession = 0;
+    mqttWorker.cancel();
     haClient.setTransportAvailable(false);
     connectionState.disconnected();
-    wifiClient.stop();
     retryRequested = true;
     logger.log(LOG_WARNING, "MQTT connection lost; scheduling reconnect.");
   }
-  if (!connectionState.mayStart(millis(), isWiFiReady(), settingsReady, retryRequested)) return;
-  haClient.setTransportAvailable(false);  // Gate every publisher before handing the client to the worker.
-  connectionState.started(millis());
-  retryRequested = false;
-  if (!connectionWorker.start(syslog == nullptr)) {
-    connectionState.completed(millis(), false);
-    logger.log(LOG_ERR, "Cannot queue MQTT connection attempt.");
+  if (connectionState.mayStart(millis(), isWiFiReady(), settingsReady, retryRequested) && mqttWorker.start(syslog == nullptr)) {
+    connectionState.started(millis());
+    retryRequested = false;
   }
 }
 
@@ -1878,8 +1879,11 @@ void loop() {
   timers.tick();  // DO NOT call timers.tick() from anywhere else! It might cause side effects like a recursion or overlaps in the code flow.
   setupOTA();
   if (otaReady && !firmwareUpdates.reserved()) ArduinoOTA.handle();
-  if (connectionState.mainOwnsConnectedClient() && haClient.readyToPublish()) mqttClient.loop();
   reconnectMQTTIfNeeded(wifiRecovered);
+  mqttWorker.pollPublishes(haClient, logger);
+  if (auto command = mqttWorker.pollCommand(); command && mqttSession && command->session == mqttSession && mqttSession == mqttWorker.session()) {
+    handleMqttCommand(*command);
+  }
   configurationServer.loop(networkHostname(), {chargerReady ? batteryCellCount() : 0, chargerReady}, recoveryManager.active());
   performDeviceAction(configurationWeb.takeAction(millis()));
   if (!firmwareUpdates.reserved() && configurationWeb.restartDue(millis())) ESP.restart();
@@ -1888,6 +1892,10 @@ void loop() {
   }
   if (deviceAvailabilityDirty && haClient.publishAvailability(true)) deviceAvailabilityDirty = false;
   firmwareMqtt.publish();
+  serviceHADiscovery();
+  if (discoveryIndex < 0) {
+    haClient.serviceStates();
+  }
 
   if (chargerReady && hardware.powerPath() == Hardware::PowerPath::PMID_WITH_SWITCHOVER) {
     checkForUPSModeChange();  // check if the UPS mode has changed

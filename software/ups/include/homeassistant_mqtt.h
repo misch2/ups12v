@@ -39,6 +39,14 @@ class EntityConfig {
   bool hasSentState = false;
   String lastSentValue;
   int suggestedDisplayPrecision = -1;
+
+ private:
+  friend class MQTT;
+  String desiredValue;
+  EntityConfig* nextPending = nullptr;
+  bool pending = false;
+  bool inFlight = false;
+  bool forcePending = false;
 };
 
 class EntityMultiConfig {
@@ -49,19 +57,23 @@ class EntityMultiConfig {
   EntityConfig* configEnum;
 };
 
+class Transport {
+ public:
+  virtual ~Transport() = default;
+  virtual bool publish(const String& topic, const String& value, EntityConfig* state = nullptr) = 0;
+};
+
 class MQTT {
  public:
-  MQTT(PubSubClient& mqttClient, Logger& logger) {
-    this->mqttClient = &mqttClient;
-    this->logger = &logger;
-    this->deviceModel = "Unknown Model";
-  }
+  MQTT(Transport& transport, Logger& logger) : transport(transport), logger(logger) {}
   bool beginDevice(const char* deviceName, const char* hwVersion);
-  void setTransportAvailable(bool available) { transportAvailable = available; }
+  void setTransportAvailable(bool available);
   bool readyToPublish() const { return identity.ready() && transportAvailable; }
   bool publishConfiguration(EntityConfig* config, const char* payloadInstall = nullptr);
   bool removeConfiguration(String component, String configKey);
   void publishStateIfNeeded(EntityConfig* config, String value, bool force = false);
+  void serviceStates();
+  void stateWritten(EntityConfig& config, String value, bool sent);
   void setDeviceModel(String model);
   void setConfigurationUrl(String url) { configurationUrl = std::move(url); }
   String getConfigTopic(EntityConfig* config);
@@ -73,15 +85,18 @@ class MQTT {
   bool publishChargerAvailability(bool available);
 
  private:
-  bool _publish(bool isConfiguration, EntityConfig* config, String value, const char* payloadInstall = nullptr);
-  PubSubClient* mqttClient;
-  Logger* logger;
+  void enqueueState(EntityConfig& config);
+  bool stateDue(const EntityConfig& config, const String& value) const;
+  Transport& transport;
+  Logger& logger;
   String deviceName;   // device name, e.g. "energy_monitor" or "monitor1"
   String hwVersion;    // hardware version, e.g. "1.0"
-  String deviceModel;  // device model, e.g. "BQ25798 UPS - 4S"
+  String deviceModel = "Unknown Model";
   String configurationUrl;
   DeviceIdentity identity;
   bool transportAvailable = false;
+  EntityConfig* firstPending = nullptr;
+  EntityConfig* lastPending = nullptr;
 };
 
 };  // namespace HomeAssistant

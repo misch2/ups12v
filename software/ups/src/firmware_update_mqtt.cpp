@@ -38,7 +38,10 @@ void Mqtt::publish() {
                        current.offer != last.offer || current.network != last.network;
   if (configured && !changed) {
     if (current.progress.bytes == last.progress.bytes && current.progress.total == last.progress.total) return;
-    if (uint32_t(millis() - lastPublished) < 1000) return;  // Progress at most once per second; transitions publish immediately.
+    const uint32_t now = millis();
+    if (uint32_t(now - lastSubmitted) < 1000 || (entity.hasSentState && uint32_t(now - entity.lastSentMillis) < 1000)) {
+      return;  // Progress at most once per second; transitions publish immediately.
+    }
   }
   const bool installable = current.installable;
   const String payload = installable ? String("INSTALL ") + service.offer().version + " " + nonce : String();
@@ -52,11 +55,13 @@ void Mqtt::publish() {
     advertisedVersion = installable ? service.offer().version : "";
   }
   const auto state = stateJson(service);
-  mqtt.publishStateIfNeeded(&entity, state.c_str());
-  if (entity.hasSentState && entity.lastSentValue == state.c_str()) {
-    last = current;
-    haveSnapshot = true;
-    lastPublished = millis();
+  String queuedState = state.c_str();
+  if (queuedState.length() != state.size()) {
+    return;
   }
+  mqtt.publishStateIfNeeded(&entity, std::move(queuedState));
+  last = current;
+  haveSnapshot = true;
+  lastSubmitted = millis();
 }
 }  // namespace FirmwareUpdate

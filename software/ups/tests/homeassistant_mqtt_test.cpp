@@ -1,4 +1,5 @@
 #include "homeassistant_mqtt.h"
+#include "mqtt_transport.h"
 
 #include <cassert>
 #include <cstdio>
@@ -13,7 +14,8 @@ int main(int argc, char** argv) {
   Logger logger(nullptr, nullptr);
   PubSubClient transport;
   transport.online = true;
-  HomeAssistant::MQTT mqtt(transport, logger);
+  TestMqttTransport sender(transport);
+  HomeAssistant::MQTT mqtt(sender, logger);
   assert(mqtt.beginDevice("test-ups", "3.3b"));
   mqtt.setTransportAvailable(true);
   mqtt.setConfigurationUrl("http://192.0.2.10/");
@@ -55,8 +57,13 @@ int main(int argc, char** argv) {
     const auto count = transport.packets.size();
     mqtt.publishStateIfNeeded(&entity, "first");
     mqtt.publishStateIfNeeded(&entity, "first");
+    mqtt.serviceStates();
+    assert(!entity.hasSentState);
+    sender.complete(mqtt);
     assert(transport.packets.size() == count + 1);
     mqtt.publishStateIfNeeded(&entity, "second");
+    mqtt.serviceStates();
+    sender.complete(mqtt);
     assert(transport.packets.size() == count + 2);
   }
   HomeAssistant::EntityBaseConfig minimal = {};
@@ -91,5 +98,22 @@ int main(int argc, char** argv) {
     serializeJson(wire, output);
     assert(output.good());
   }
+  // A full queue or a failed write must leave the last confirmed state intact.
+  transport.acceptPublish = false;
+  mqtt.publishStateIfNeeded(&entity, "oldest");
+  mqtt.serviceStates();
+  assert(transport.packets.size() == count && !entity.hasSentState);
+  mqtt.publishStateIfNeeded(&entity, "latest");
+  transport.acceptPublish = true;
+  mqtt.serviceStates();
+  sender.complete(mqtt, false);
+  assert(transport.packets.back().payload == "latest" && !entity.hasSentState);
+  mqtt.serviceStates();
+  mqtt.publishStateIfNeeded(&entity, "while sending");
+  sender.complete(mqtt);
+  assert(entity.lastSentValue == "latest");
+  mqtt.serviceStates();
+  sender.complete(mqtt);
+  assert(entity.lastSentValue == "while sending");
   std::puts("HA MQTT metadata: seven components, null optional fields, enum metadata, identities/topics and retained state cache passed");
 }

@@ -17,7 +17,7 @@ SUITES = {
     "charge_profile": ["tests/charge_profile_test.cpp"],
     "settings_store": ["tests/settings_store_test.cpp", *CODEC_STORE, "src/settings_nvs.cpp"],
     "boot_network": ["tests/boot_network_test.cpp", "src/boot_settings.cpp", *CODEC_STORE,
-                     "src/homeassistant_mqtt.cpp"],
+                     "src/homeassistant_mqtt.cpp", "src/mqtt_worker.cpp"],
     "settings_service": ["tests/settings_service_test.cpp", "src/settings_service.cpp", *CODEC_STORE],
     "config_web": ["tests/config_web_test.cpp", "src/config_http.cpp", "src/config_web.cpp", "src/config_web_server.cpp",
                    "src/recovery.cpp", "src/wifi_settings.cpp", "src/wifi_settings_esp32.cpp", "src/settings_service.cpp", "src/firmware_update.cpp", *CODEC_STORE],

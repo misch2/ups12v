@@ -31,6 +31,6 @@ class Mqtt {
     Progress progress;
   } last;
   bool haveSnapshot = false;
-  uint32_t lastPublished = 0;
+  uint32_t lastSubmitted = 0;
 };
 }  // namespace FirmwareUpdate

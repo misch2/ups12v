@@ -1,3 +1,5 @@
+#include "mqtt_transport.h"
+#include "mqtt_worker.h"
 #include <ArduinoJson.h>
 #include <cassert>
 #include <cstdio>
@@ -113,7 +115,8 @@ void discovery() {
   Logger logger(nullptr, nullptr);
   PubSubClient transport;
   transport.online = true;
-  HomeAssistant::MQTT client(transport, logger);
+  TestMqttTransport sender(transport);
+  HomeAssistant::MQTT client(sender, logger);
   auto entity = voltage();
   client.setTransportAvailable(true);
   client.publishConfiguration(&entity);
@@ -125,7 +128,8 @@ void discovery() {
   for (const auto* id : ids) {
     PubSubClient mqtt;
     mqtt.online = true;
-    HomeAssistant::MQTT device(mqtt, logger);
+    TestMqttTransport deviceSender(mqtt);
+    HomeAssistant::MQTT device(deviceSender, logger);
     assert(device.beginDevice(id, "4.0"));
     device.publishConfiguration(&entity);
     assert(mqtt.accesses == 0);  // No client access during a connection attempt, despite a valid identity.
@@ -185,6 +189,16 @@ BaseType_t xQueueReceive(QueueHandle_t handle, void* value, TickType_t wait) {
   return pdTRUE;
 }
 void vQueueDelete(QueueHandle_t handle) { delete static_cast<NativeQueue*>(handle); }
+BaseType_t xQueueOverwrite(QueueHandle_t handle, const void* value) {
+  auto& queue = *static_cast<NativeQueue*>(handle);
+  assert(queue.capacity == 1);
+  queue.messages.clear();
+  return xQueueSend(handle, value, 0);
+}
+unsigned uxQueueSpacesAvailable(QueueHandle_t handle) {
+  auto& queue = *static_cast<NativeQueue*>(handle);
+  return queue.capacity - queue.messages.size();
+}
 BaseType_t xTaskCreate(TaskFunction_t function, const char*, uint32_t, void* context, unsigned, void*) {
   if (rejectTask) return 0;
   taskFunction = function;
@@ -210,7 +224,8 @@ void cooperativeConnect() {
   WiFiClient socket;
   auto settings = configured("stored-ups");
   Logger logger(nullptr, nullptr);
-  HomeAssistant::MQTT publisher(mqtt, logger);
+  TestMqttTransport sender(mqtt);
+  HomeAssistant::MQTT publisher(sender, logger);
   assert(publisher.beginDevice("stored-ups", "4.0"));
   DeviceNetwork::BrokerSettings brokerSettings{};
   assert(Settings::mqttBrokerForSession(settings, brokerSettings) && !brokerSettings.user && !brokerSettings.password);
@@ -247,6 +262,8 @@ void cooperativeConnect() {
   state.completed(now, result.connected);
   publisher.setTransportAvailable(state.mainOwnsConnectedClient());
   publisher.publishStateIfNeeded(&entity, "12.3", true);
+  publisher.serviceStates();
+  sender.complete(publisher);
   assert(mqtt.clientId == "stored-ups" && mqtt.willTopic == "bq25798ups/stored-ups/charger/availability" && mqtt.packets.size() == 1);
   assert(!state.mayStart(now, true, true, true));
   state.disconnected();
@@ -266,9 +283,73 @@ void cooperativeConnect() {
   std::puts("connection: production worker/queue handoff, continued main ticks, DNS failure, retry rollover and task failure passed");
 }
 
+void stalledMqttWrite() {
+  rejectTask = false;
+  WiFi.resolve = true;
+  auto settings = configured("stored-ups");
+  DeviceNetwork::BrokerSettings broker{};
+  assert(Settings::mqttBrokerForSession(settings, broker));
+  Logger logger(nullptr, nullptr);
+  MqttWorker worker;
+  HomeAssistant::MQTT publisher(worker, logger);
+  assert(publisher.beginDevice("stored-ups", "4.0"));
+  assert(worker.begin(broker, "stored-ups", publisher.getAvailabilityTopic(), "", {}));
+  assert(worker.start(false));
+  runWorker();
+  MqttWorker::ConnectionResult connected;
+  assert(worker.poll(connected) && connected.session && connected.session == worker.session());
+  worker.acceptSession(connected.session);
+  publisher.setTransportAvailable(true);
+
+  auto entity = voltage();
+  unsigned writes = 0;
+  unsigned mainTicks = 0;
+  PubSubClient::writeHook() = [&](const PubSubClient::Packet&) {
+    assert(++writes == 1);
+    // Interleave main-loop work while a write is stalled. Queues fill without re-entering the socket.
+    while (worker.publish("other/topic", "pending")) {
+      ++mainTicks;
+    }
+    publisher.publishStateIfNeeded(&entity, "13.0");
+    publisher.serviceStates();
+    assert(!entity.hasSentState && mainTicks == 5);
+    return false;
+  };
+  publisher.publishStateIfNeeded(&entity, "12.3");
+  publisher.serviceStates();
+  assert(writes == 0 && !entity.hasSentState);
+  runWorker();
+  assert(writes == 1 && worker.session() == 0);
+  worker.acceptSession(0);
+  publisher.setTransportAvailable(false);
+  worker.pollPublishes(publisher, logger);
+  assert(!entity.hasSentState);
+
+  assert(worker.start(false));
+  runWorker();
+  MqttWorker::ConnectionResult reconnected;
+  assert(worker.poll(reconnected) && reconnected.session && reconnected.session != connected.session);
+  worker.acceptSession(reconnected.session);
+  publisher.setTransportAvailable(true);
+  PubSubClient::writeHook() = [&](const PubSubClient::Packet& packet) {
+    ++writes;
+    assert(packet.topic == "bq25798ups/stored-ups/state/VBAT_ADC" && packet.payload == "13.1" && packet.retained);
+    return true;
+  };
+  publisher.publishStateIfNeeded(&entity, "13.1");
+  publisher.serviceStates();
+  runWorker();
+  assert(writes == 2 && !entity.hasSentState);
+  worker.pollPublishes(publisher, logger);
+  assert(entity.hasSentState && entity.lastSentValue == "13.1");
+  PubSubClient::writeHook() = {};
+  std::puts("MQTT worker: bounded stalled-write queue, failed-session isolation and successful-write acknowledgement passed");
+}
+
 int main() {
   identityAndBoot();
   discovery();
   cooperativeConnect();
+  stalledMqttWrite();
   std::puts("boot_network: behavioral checks passed (platform services and scheduling simulated)");
 }

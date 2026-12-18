@@ -1,4 +1,5 @@
 #include "firmware_update_mqtt.h"
+#include "mqtt_transport.h"
 
 #include <cassert>
 #include <cstdio>
@@ -66,7 +67,8 @@ struct Fixture {
   Controls controls{service};
   PubSubClient client;
   Logger logger{nullptr, nullptr};
-  HomeAssistant::MQTT ha{client, logger};
+  TestMqttTransport sender{client};
+  HomeAssistant::MQTT ha{sender, logger};
   Mqtt mqtt{service, controls, ha};
   Fixture() {
     testNow = 0;
@@ -74,6 +76,12 @@ struct Fixture {
     client.online = true;
     ha.setTransportAvailable(true);
     mqtt.connected(firstSession);
+  }
+  void publish() {
+    mqtt.publish();
+    ha.serviceStates();
+    sender.complete(ha);
+    mqtt.publish();  // Observe the completed write on the following loop pass.
   }
   void checked() {
     service.tick(0, true, true, true);
@@ -101,10 +109,10 @@ void discoveryAndUnknown() {
   Fixture f;
   f.ha.setTransportAvailable(false);
   const int accesses = f.client.accesses;
-  f.mqtt.publish();
+  f.publish();
   assert(f.client.accesses == accesses && f.client.packets.empty());
   f.ha.setTransportAvailable(true);
-  f.mqtt.publish();
+  f.publish();
   auto config = f.packet(true);
   assert(config["unique_id"] == "test-ups_firmware_update");
   assert(config["default_entity_id"] == "update.test_ups_firmware_update");
@@ -129,12 +137,12 @@ void discoveryAndUnknown() {
 void explicitVersionAndSession() {
   Fixture f;
   f.checked();
-  f.mqtt.publish();
+  f.publish();
   const auto command = f.command();
   assert(command == std::string("INSTALL 20261125.8 ") + firstSession);
   assert(f.packet(true)["retain"] == false);
   const auto count = f.client.packets.size();
-  f.mqtt.publish();
+  f.publish();
   assert(count == f.client.packets.size());
   f.send("INSTALL");
   f.send(command + " trailing");
@@ -143,13 +151,13 @@ void explicitVersionAndSession() {
   f.controls.blocked = true;
   f.send(command);
   assert(!f.service.reserved() && f.service.commandError() == Error::BUSY);
-  f.mqtt.publish();
+  f.publish();
   assert(!f.packet(true)["command_topic"].is<const char*>());
   f.controls.blocked = false;
   f.mqtt.connected(secondSession);
   f.send(command);
   assert(!f.service.reserved());
-  f.mqtt.publish();
+  f.publish();
   f.send(command);
   assert(!f.service.reserved());
   const auto fresh = f.command();
@@ -164,7 +172,7 @@ void explicitVersionAndSession() {
   f.backend.currentProgress.total = 2048;
   f.backend.progressReady = true;
   f.service.tick(3, true, true, true);
-  f.mqtt.publish();
+  f.publish();
   auto state = f.packet(false);
   assert(state["update"]["in_progress"] == true && state["update"]["update_percentage"] == 50);
   const auto progressPackets = f.client.packets.size();
@@ -172,17 +180,17 @@ void explicitVersionAndSession() {
   f.backend.progressReady = true;
   f.service.tick(4, true, true, true);
   testNow = 100;
-  f.mqtt.publish();
+  f.publish();
   assert(f.client.packets.size() == progressPackets);
   testNow = 1000;
-  f.mqtt.publish();
+  f.publish();
   assert(f.packet(false)["update"]["update_percentage"] == 75);
   f.backend.result = Result{};
   f.backend.result.kind = JobKind::INSTALL;
   f.backend.result.error = Error::HASH;
   f.backend.ready = true;
   f.service.tick(5, true, true, true);
-  f.mqtt.publish();
+  f.publish();
   state = f.packet(false);
   assert(!state["update"]["in_progress"].as<bool>() && state["update"]["update_percentage"].isNull());
   assert(state["details"]["error"] == "SHA-256 mismatch" && !f.service.rebootPending());
@@ -194,24 +202,24 @@ void currentAndCompletion() {
   current.backend.offer();
   std::strcpy(current.backend.result.candidate.version, "20261125.6");
   current.service.tick(1, true, true, true);
-  current.mqtt.publish();
+  current.publish();
   assert(current.packet(false)["update"]["latest_version"] == "20261125.7");
   assert(!current.packet(true)["command_topic"].is<const char*>());
   Fixture unavailable;
   unavailable.service.workerUnavailable();
-  unavailable.mqtt.publish();
+  unavailable.publish();
   assert(!unavailable.packet(false)["details"]["checked"].as<bool>());
   assert(unavailable.packet(false)["details"]["error"] == "update worker unavailable");
   Fixture success;
   success.checked();
-  success.mqtt.publish();
+  success.publish();
   success.send(success.command());
   success.service.tick(2, true, true, true);
   success.backend.result = Result{};
   success.backend.result.kind = JobKind::INSTALL;
   success.backend.ready = true;
   success.service.tick(3, true, true, true);
-  success.mqtt.publish();
+  success.publish();
   assert(success.service.rebootPending());
   assert(success.packet(false)["update"]["in_progress"] == true && success.packet(false)["update"]["update_percentage"] == 100);
 }
@@ -220,19 +228,19 @@ void retryCapacityAndStaleOffer() {
   Fixture f;
   f.checked();
   f.client.acceptPublish = false;
-  f.mqtt.publish();
+  f.publish();
   assert(f.client.packets.empty());
   f.send(std::string("INSTALL 20261125.8 ") + firstSession);
   assert(!f.service.reserved());
   f.client.acceptPublish = true;
-  f.mqtt.publish();
+  f.publish();
   const auto published = f.client.packets.size();
   f.client.acceptPublish = false;
   f.service.recordCommandResult(Error::BUSY);
-  f.mqtt.publish();
+  f.publish();
   assert(f.client.packets.size() == published);
   f.client.acceptPublish = true;
-  f.mqtt.publish();
+  f.publish();
   assert(f.packet(false)["details"]["command_error"] == "update busy");
   auto old = f.command();
   f.service.requestCheck();
@@ -244,12 +252,12 @@ void retryCapacityAndStaleOffer() {
   f.send(old);
   assert(!f.service.reserved() && f.service.commandError() == Error::VERSION);
   f.backend.slot = 1024;
-  f.mqtt.publish();
+  f.publish();
   assert(!f.packet(true)["command_topic"].is<const char*>());
   assert(f.packet(false)["update"]["latest_version"] == "20261125.9");
   f.mqtt.connected(nullptr);
   f.backend.slot = 4096;
-  f.mqtt.publish();
+  f.publish();
   assert(!f.packet(true)["command_topic"].is<const char*>());
   assert(!f.mqtt.handleCommand("unrelated/topic", nullptr, 0));
 }
@@ -262,7 +270,7 @@ void repeatedNetworkFailure() {
   fixture.backend.result.network.tlsError = -0x2700;
   fixture.backend.ready = true;
   fixture.service.tick(1, true, true, true);
-  fixture.mqtt.publish();
+  fixture.publish();
   assert(fixture.packet(false)["details"]["network"]["tls_error"] == -0x2700);
   const auto published = fixture.client.packets.size();
   fixture.service.requestCheck();
@@ -273,7 +281,7 @@ void repeatedNetworkFailure() {
   fixture.backend.result.network.tlsError = 0;
   fixture.backend.ready = true;
   fixture.service.tick(3, true, true, true);
-  fixture.mqtt.publish();
+  fixture.publish();
   assert(fixture.client.packets.size() > published);
   const auto state = fixture.packet(false);
   assert(state["details"]["network"]["stage"] == "read");
@@ -289,12 +297,12 @@ int main(int argc, char** argv) {
   repeatedNetworkFailure();
   if (argc == 2) {
     Fixture fixture;
-    fixture.mqtt.publish();
+    fixture.publish();
     JsonDocument wire;
     auto states = wire["states"].to<JsonArray>();
     states.add(fixture.packet(false));
     fixture.checked();
-    fixture.mqtt.publish();
+    fixture.publish();
     states.add(fixture.packet(false));
     fixture.service.requestCheck();
     fixture.service.tick(10, true, true, true);
@@ -304,7 +312,7 @@ int main(int argc, char** argv) {
     fixture.backend.result.network.tlsError = -0x2700;
     fixture.backend.ready = true;
     fixture.service.tick(11, true, true, true);
-    fixture.mqtt.publish();
+    fixture.publish();
     states.add(fixture.packet(false));
     wire["discovery"] = fixture.packet(true);
     std::ofstream output(argv[1]);
