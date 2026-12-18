@@ -536,6 +536,32 @@ void firmwareForms() {
       "firmware web: read-only status, CSRF/origin/version/override gates, response-before-install, stale-offer rejection and queued cancellation passed");
 }
 
+void classicEsp32FirmwareForms() {
+  using namespace FirmwareUpdate;
+  for (const auto& hardware : {Hardware::kV1Esp32, Hardware::kV3SysEsp32}) {
+    Fixture fixture(hardware);
+    UpdateBackend backend;
+    Service updates(backend, "20261125.7");
+    UpdateControl control(updates);
+    fixture.controller.setFirmwareUpdates(&updates, &control);
+    updates.tick(0, true, true, true);
+    backend.offer("20261125.8");
+    updates.tick(1, true, true, true);
+
+    const auto page = fixture.get("/firmware");
+    assert(page.code == 200 && page.body.find("20261125.8") != std::string::npos);
+    assert(page.body.find("ArduinoOTA") != std::string::npos && page.body.find("action=/firmware/install") == std::string::npos);
+    assert(fixture.get("/firmware/status").contentType == "application/json");
+    const auto denied = submit(fixture, "/firmware/install", "&version=20261125.8");
+    assert(denied.code == 403 && denied.action == ConfigWeb::DeviceAction::NONE);
+    fixture.controller.responseSent(denied, 2);
+    fixture.controller.takeAction(302);
+    updates.tick(302, true, true, true);
+    assert(control.requests == 0 && backend.installs == 0 && updates.available());
+    assert(submit(fixture, "/firmware/check").code == 200 && updates.checkPending());
+  }
+}
+
 void inFlightActionGate() {
   Fixture f;
   ConfigWeb::LanServer server(f.controller);
@@ -579,6 +605,7 @@ int main() {
   recoveryForms();
   requestsAndTransport();
   firmwareForms();
+  classicEsp32FirmwareForms();
   inFlightActionGate();
   std::puts("config_web: all behavioral checks passed (network, Wi-Fi SDK, storage and charger dependencies simulated)");
 }

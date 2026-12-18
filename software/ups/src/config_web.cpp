@@ -16,6 +16,8 @@ namespace ConfigWeb {
 enum class Tab { IDENTITY, SERVICES, WIFI, BATTERY, POWER, TEMPERATURE, MAINTENANCE };
 
 namespace {
+bool webFirmwareInstallSupported(const Hardware::Profile& hardware) { return hardware.mcu() == Hardware::MCU::ESP32_C3; }
+
 struct SettingsTab {
   Tab id;
   const char* path;
@@ -457,7 +459,9 @@ Response Controller::firmwarePage(int code, const std::string& message) {
   if (!actionPending()) {
     const auto controls = hidden(token, settings.status().desiredRevision);
     html += "<form method=post action=/firmware/check>" + controls + "<button>Check for updates</button></form>";
-    if (firmware->available()) {
+    if (!webFirmwareInstallSupported(hardware)) {
+      html += "<p>Web installation is disabled on ESP32. Use ArduinoOTA to install firmware.</p>";
+    } else if (firmware->available()) {
       html += "<p>Installing restarts the UPS controller. Saved settings are kept.</p><form method=post action=/firmware/install>" + controls +
               "<input type=hidden name=version value=\"" + escape(firmware->offer().version) + "\"><button>Install " + escape(firmware->offer().version) +
               "</button></form>";
@@ -549,6 +553,7 @@ Response Controller::handle(const Request& request, const std::string& hostname,
     else if (request.path == "/firmware/cancel")
       result = firmwareControl->cancel();
     else if (request.path == "/firmware/install") {
+      if (!webFirmwareInstallSupported(hardware)) return firmwarePage(403);
       const auto version = form.find("version");
       if (!version || version->size() >= 24 || version->find('\0') != std::string::npos) return firmwarePage(400, "Invalid release version.");
       result = firmwareControl->validateInstall(version->c_str());

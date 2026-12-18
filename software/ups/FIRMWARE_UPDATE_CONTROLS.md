@@ -32,8 +32,10 @@ install-result response to Home Assistant.
 Open `http://<UPS-IP>/firmware`, also linked from the configuration page:
 
 - **Check for updates** requests a new manifest check.
-- **Install <version>** requests exactly the displayed version. If the offer
-  changes before dispatch, reload and choose again.
+- On ESP32-C3, **Install <version>** requests exactly the displayed version. If
+  the offer changes before dispatch, reload and choose again.
+- On classic ESP32, the page displays the available version and release notes.
+  Use ArduinoOTA to install firmware from a computer.
 - **Cancel queued installation** is available while waiting to start. Flashing
   cannot be cancelled once started.
 - The firmware page shows the installation request immediately and refreshes once
@@ -63,9 +65,9 @@ normal charger/ARM service continues during downloading and flashing.
    such as `.8`, while the test unit runs the earlier B3 bootstrap. Request a web
    check (or wait for the next periodic check). Verify that HA reports it, Skip
    does not install anything, and Clear skipped update restores the offer.
-5. Choose Install on the dedicated test unit. Check progress, one restart, the
-   new boot version and unchanged NVS settings/HA identities. Normal telemetry
-   and controls should return after reconnection.
+5. To test browser installation, choose Install on an ESP32-C3 test unit. Check
+   progress, one restart, the new boot version and unchanged NVS settings/HA
+   identities. Normal telemetry and controls should return after reconnection.
 
 No hardware installation, flash-interruption recovery or live HA registration has
 been validated by the agent. Keep the existing [rollback/recovery record](MIGRATION.md).
